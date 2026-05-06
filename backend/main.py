@@ -4,17 +4,22 @@ import sys
 import tempfile
 import io
 import zipfile  # (kept for backward compatibility; not used by /generate now)
+import shutil
 from pathlib import Path
 from typing import Any
 
 import pandas as pd
 from fastapi import Body, FastAPI, File, HTTPException, UploadFile
-from fastapi.responses import JSONResponse
+from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from fastapi.middleware.cors import CORSMiddleware
 
 ROOT_DIR = Path(__file__).resolve().parents[1]
 if str(ROOT_DIR) not in sys.path:
     sys.path.append(str(ROOT_DIR))
+
+INPUT_DIR = ROOT_DIR / "Input"
+OUTPUT_DIR = ROOT_DIR / "output"
+EXCEL_MIME = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
 
 from grouping import build_slot_data
 from allocator import allocate_date_slot
@@ -56,6 +61,19 @@ def _save_upload(upload: UploadFile, label: str) -> str:
         raise HTTPException(status_code=400, detail=f"Failed to read {label}") from exc
 
 
+def _save_upload_to_input(upload: UploadFile, target_name: str) -> Path:
+    _ensure_csv(upload, target_name)
+    INPUT_DIR.mkdir(parents=True, exist_ok=True)
+    target_path = INPUT_DIR / target_name
+    try:
+        upload.file.seek(0)
+        with target_path.open("wb") as buffer:
+            shutil.copyfileobj(upload.file, buffer)
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"Failed to save {target_name}") from exc
+    return target_path
+
+
 def _safe_write_bytes(path: Path, content: bytes) -> Path:
     """
     Write bytes to disk, auto-suffixing filename if locked (e.g., Excel open).
@@ -92,22 +110,62 @@ def _process_files(
     return ingest_and_group(timetable_path, students_path, rooms_path)
 
 
+def _is_safe_output_path(candidate: Path) -> bool:
+    try:
+        return OUTPUT_DIR.resolve() in candidate.resolve().parents
+    except OSError:
+        return False
+
+
+def _list_output_files() -> list[Path]:
+    if not OUTPUT_DIR.exists():
+        return []
+    return sorted(path for path in OUTPUT_DIR.iterdir() if path.is_file() and path.suffix == ".xlsx")
+
+
 @app.post("/upload")
 async def upload_files(
-    timetable: UploadFile = File(...),
-    students: UploadFile = File(...),
-    rooms: UploadFile = File(...),
+    course_data: UploadFile = File(...),
+    student_data: UploadFile = File(...),
+    classroom_data: UploadFile = File(...),
 ):
-    if not timetable or not students or not rooms:
+    if not course_data or not student_data or not classroom_data:
         raise HTTPException(status_code=400, detail="All three files are required")
-
-    paths = []
     try:
-        timetable_path = _save_upload(timetable, "timetable.csv")
-        students_path = _save_upload(students, "students.csv")
-        rooms_path = _save_upload(rooms, "rooms.csv")
-        paths = [timetable_path, students_path, rooms_path]
+        course_path = _save_upload_to_input(course_data, "course_data.csv")
+        student_path = _save_upload_to_input(student_data, "student_data.csv")
+        classroom_path = _save_upload_to_input(classroom_data, "classroom_data.csv")
 
+        print(f"Saved file: {course_path}")
+        print(f"Saved file: {student_path}")
+        print(f"Saved file: {classroom_path}")
+        print("Files uploaded and saved successfully")
+
+        return {
+            "status": "success",
+            "message": "Files uploaded and saved successfully",
+            "saved_files": [
+                "course_data.csv",
+                "student_data.csv",
+                "classroom_data.csv",
+            ],
+        }
+    except HTTPException:
+        raise
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail="Failed to save uploaded files") from exc
+
+
+@app.post("/process")
+async def process_saved_files():
+    course_path = INPUT_DIR / "course_data.csv"
+    student_path = INPUT_DIR / "student_data.csv"
+    classroom_path = INPUT_DIR / "classroom_data.csv"
+
+    if not course_path.exists() or not student_path.exists() or not classroom_path.exists():
+        raise HTTPException(status_code=400, detail="Input files are missing in the Input folder")
+
+    try:
         (
             courses_by_slot,
             students_by_course,
@@ -115,7 +173,7 @@ async def upload_files(
             slot_data,
             single_course_slots,
             missing_courses,
-        ) = _process_files(timetable_path, students_path, rooms_path)
+        ) = _process_files(str(course_path), str(student_path), str(classroom_path))
 
         return {
             "status": "success",
@@ -132,12 +190,78 @@ async def upload_files(
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     except pd.errors.ParserError as exc:
         raise HTTPException(status_code=400, detail="Invalid CSV format") from exc
-    finally:
-        for path in paths:
-            try:
-                os.remove(path)
-            except OSError:
-                pass
+
+
+@app.get("/files")
+async def list_output_files():
+    files = []
+    for path in _list_output_files():
+        name = path.name
+        if name == "unseated.xlsx":
+            files.append(
+                {
+                    "name": name,
+                    "type": "unseated",
+                    "url": f"/files/{name}",
+                }
+            )
+            continue
+
+        date = None
+        slot = None
+        if "_" in name:
+            base = name.rsplit(".xlsx", 1)[0]
+            parts = base.split("_")
+            if len(parts) == 2:
+                date, slot = parts[0], parts[1]
+
+        files.append(
+            {
+                "name": name,
+                "date": date,
+                "slot": slot,
+                "type": "normal",
+                "url": f"/files/{name}",
+            }
+        )
+
+    return {"files": files}
+
+
+@app.get("/files/{filename}")
+async def download_output_file(filename: str):
+    if not filename.endswith(".xlsx"):
+        raise HTTPException(status_code=404, detail="File not found")
+
+    candidate = (OUTPUT_DIR / filename).resolve()
+    if not _is_safe_output_path(candidate) or not candidate.exists():
+        raise HTTPException(status_code=404, detail="File not found")
+
+    return FileResponse(
+        candidate,
+        media_type=EXCEL_MIME,
+        filename=filename,
+        headers={"Content-Disposition": f"inline; filename=\"{filename}\""},
+    )
+
+
+@app.get("/download-zip")
+async def download_output_zip():
+    files = _list_output_files()
+    if not files:
+        raise HTTPException(status_code=404, detail="No output files found")
+
+    zip_buffer = io.BytesIO()
+    with zipfile.ZipFile(zip_buffer, "w", compression=zipfile.ZIP_DEFLATED) as zip_file:
+        for path in files:
+            zip_file.write(path, arcname=path.name)
+
+    zip_buffer.seek(0)
+    return StreamingResponse(
+        zip_buffer,
+        media_type="application/zip",
+        headers={"Content-Disposition": "attachment; filename=output_files.zip"},
+    )
 
 
 @app.post("/group")

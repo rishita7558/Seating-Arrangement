@@ -38,19 +38,11 @@ def build_slot_data(
         if len(unique_courses) == 1:
             single_course_slots.add(slot)
 
-        seen_students: Set[str] = set()
         for course in unique_courses:
             raw_students = students_by_course.get(course, [])
             students = _dedupe_preserve_order(raw_students)
 
-            # Remove duplicates safely within the slot.
-            filtered_students: List[str] = []
-            for student in students:
-                if student in seen_students:
-                    continue
-                seen_students.add(student)
-                filtered_students.append(student)
-
-            slot_data[slot][course] = filtered_students
+            # Keep per-course lists intact; do not dedupe across courses.
+            slot_data[slot][course] = students
 
     return slot_data, single_course_slots

@@ -30,7 +30,8 @@ _THIN = Side(style="thin", color="000000")
 _BORDER_THIN = Border(left=_THIN, right=_THIN, top=_THIN, bottom=_THIN)
 _CENTER = Alignment(horizontal="center", vertical="center", wrap_text=True)
 _BOLD = Font(bold=True)
-_FILL_GREY = PatternFill("solid", fgColor="D9D9D9")
+_FILL_LEFT = PatternFill("solid", fgColor="E6E6E6")
+_FILL_RIGHT = PatternFill("solid", fgColor="D0D0D0")
 _FILL_WORST_CASE = PatternFill("solid", fgColor="FFC7CE")  # light red
 _FONT_WORST_CASE = Font(bold=True, color="9C0006")
 
@@ -116,7 +117,7 @@ def _border_range(ws: Worksheet, r1: int, c1: int, r2: int, c2: int, fill_grey: 
             cell.border = _BORDER_THIN
             cell.alignment = _CENTER
             if fill_grey:
-                cell.fill = _FILL_GREY
+                cell.fill = _FILL_LEFT
 
 
 def _render_board_facing(ws: Worksheet, room: RoomAllocation, ctx: SheetContext) -> None:
@@ -158,7 +159,7 @@ def _render_board_facing(ws: Worksheet, room: RoomAllocation, ctx: SheetContext)
         _merge_box(ws, grid_top, c_start, grid_top, c_end, f"COL{ci+1}", bold=True)
 
     # Apply base borders + default grey fill first (so later highlights can override).
-    _border_range(ws, data_top, grid_left, data_bottom, grid_right, fill_grey=True)
+    _border_range(ws, data_top, grid_left, data_bottom, grid_right, fill_grey=False)
 
     # Grid values: each bench has two adjacent seats
     worst_case_found = False
@@ -177,6 +178,8 @@ def _render_board_facing(ws: Worksheet, room: RoomAllocation, ctx: SheetContext)
             cell_b = ws.cell(row=data_top + r, column=grid_left + c * 2 + 1, value=disp_b or "")
             cell_a.alignment = _CENTER
             cell_b.alignment = _CENTER
+            cell_a.fill = _FILL_LEFT
+            cell_b.fill = _FILL_RIGHT
 
             if room.course_grid is not None and room.meta_grid is not None:
                 # Worst-case is based on actual bench pairing, not display ordering.
@@ -254,7 +257,7 @@ def _render_window_facing(ws: Worksheet, room: RoomAllocation, ctx: SheetContext
         _merge_box(ws, grid_top, c_start, grid_top, c_end, f"COL{ci+1}", bold=True)
 
     # Apply base borders + default grey fill first (so later highlights can override).
-    _border_range(ws, data_top, grid_left, data_bottom, grid_right, fill_grey=True)
+    _border_range(ws, data_top, grid_left, data_bottom, grid_right, fill_grey=False)
 
     worst_case_found = False
     for c in range(cols):
@@ -272,6 +275,8 @@ def _render_window_facing(ws: Worksheet, room: RoomAllocation, ctx: SheetContext
             cell_b = ws.cell(row=data_top + r, column=grid_left + c * 2 + 1, value=disp_b or "")
             cell_a.alignment = _CENTER
             cell_b.alignment = _CENTER
+            cell_a.fill = _FILL_LEFT
+            cell_b.fill = _FILL_RIGHT
 
             if room.course_grid is not None and room.meta_grid is not None:
                 ca, cb = room.course_grid[r][c]
