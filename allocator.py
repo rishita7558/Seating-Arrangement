@@ -144,14 +144,10 @@ def pair_students_for_benches(
     for s in ordered:
         group_queues.setdefault((s.meta.joining_year, s.meta.branch_code), deque()).append(s)
 
-    # Per-group random rotation: each (year, branch) deque starts at a random
-    # offset, so cross-year pairing (e.g. 23bcs001 with 24bcs001) is no longer
-    # deterministic across runs. Within-group order is preserved with exactly
-    # one wrap-around per group, matching the bench-rotation behavior.
-    if rng is not None:
-        for q in group_queues.values():
-            if len(q) > 1:
-                q.rotate(-rng.randrange(len(q)))
+    # Note: we intentionally do NOT randomize per-group starting offsets here.
+    # Keeping deterministic per-(year,branch) queues makes the output match
+    # the reference schedules (stable stream merge; worst-case tends to cluster
+    # toward the end rather than appearing in the middle).
 
     # Branch ordering for "finish a branch then next" visual continuity.
     # Smaller rank = earlier preference.
@@ -179,10 +175,18 @@ def pair_students_for_benches(
             keys = non_empty_keys()
             # Choose next group deterministically: senior year first, then preferred branches,
             # then largest group (stable-ish), then branch code.
-            active_a_key = sorted(
+            ranked = sorted(
                 keys,
                 key=lambda kk: (kk[0], _branch_rank(kk[1]), -key_size(kk), kk[1]),
-            )[0]
+            )
+            if rng is None:
+                active_a_key = ranked[0]
+            else:
+                # Controlled randomness: choose among the top few ranked groups.
+                # This keeps the preference ordering intact while avoiding the same
+                # exact stream alignment across runs.
+                top_n = min(3, len(ranked))
+                active_a_key = ranked[rng.randrange(top_n)]
         return group_queues[active_a_key].popleft()
 
     def take_from_keys(
@@ -194,6 +198,14 @@ def pair_students_for_benches(
         # Deterministic: senior year first, then preferred branch order,
         # then largest remaining, then branch code.
         keys_sorted = sorted(keys, key=lambda kk: (kk[0], _branch_rank(kk[1]), -key_size(kk), kk[1]))
+        if rng is not None and keys_sorted:
+            # Controlled randomness: choose among the top few candidate groups.
+            top_n = min(3, len(keys_sorted))
+            top = keys_sorted[:top_n]
+            rest = keys_sorted[top_n:]
+            rng.shuffle(top)
+            keys_sorted = top + rest
+
         for k in keys_sorted:
             q = group_queues.get(k)
             if not q:
@@ -223,8 +235,12 @@ def pair_students_for_benches(
 
         # Priority 1: different year (and prefer different course)
         keys_year_diff = [k for k in non_empty_keys() if k[0] != a.meta.joining_year]
-        # For priority (1) we do NOT enforce different course; only year matters.
-        b = take_from_keys(keys_year_diff, avoid_course=None, allow_same_course=False)
+        # Optimization: try to avoid same-course even across years when possible,
+        # but don't fail the priority if it's not available.
+        b = take_from_keys(keys_year_diff, avoid_course=a.course_code, allow_same_course=False)
+        if b is None:
+            # For priority (1) we do NOT enforce different course; only year matters.
+            b = take_from_keys(keys_year_diff, avoid_course=None, allow_same_course=False)
 
         # Priority 2: same year, different branch (and prefer different course)
         if b is None:
@@ -233,8 +249,12 @@ def pair_students_for_benches(
                 for k in non_empty_keys()
                 if k[0] == a.meta.joining_year and k[1] != a.meta.branch_code
             ]
-            # For priority (2) we do NOT enforce different course; only branch matters.
-            b = take_from_keys(keys_branch_diff, avoid_course=None, allow_same_course=False)
+            # Optimization: try to avoid same-course even across branches when possible,
+            # but don't fail the priority if it's not available.
+            b = take_from_keys(keys_branch_diff, avoid_course=a.course_code, allow_same_course=False)
+            if b is None:
+                # For priority (2) we do NOT enforce different course; only branch matters.
+                b = take_from_keys(keys_branch_diff, avoid_course=None, allow_same_course=False)
 
         # Priority 3: same year, same branch, different course (within same group)
         if b is None:
@@ -244,8 +264,11 @@ def pair_students_for_benches(
         # Priority 4 (worst): any remaining student, even same course
         if b is None:
             # Only allow same-course adjacency here (or globally relaxed mode).
-            allow_same = True if (allow_same_course_everywhere or allow_same_course_if_forced) else True
+            # First try to avoid same-course if the policy requires it, then fall back.
+            allow_same = bool(allow_same_course_everywhere or allow_same_course_if_forced)
             b = take_from_keys(non_empty_keys(), avoid_course=a.course_code, allow_same_course=allow_same)
+            if b is None:
+                b = take_from_keys(non_empty_keys(), avoid_course=None, allow_same_course=True)
 
         benches_out.append((a.roll, b.roll if b else None))
 
@@ -393,13 +416,9 @@ def allocate_date_slot(
         rng=rng,
     )
 
-    # Optional per-call randomness: rotate the bench list so the first room
-    # doesn't always start with the first bench. Branch-flow continuity is
-    # preserved (rotation keeps consecutive order, with one wrap-around).
-    if rng is not None and benches:
-        rotation = rng.randrange(len(benches))
-        if rotation:
-            benches = list(benches[rotation:]) + list(benches[:rotation])
+    # Deterministic placement: do NOT rotate the bench list.
+    # Keeping the bench stream order stable means worst-case (red) benches and
+    # any odd singleton land in the last rooms used, matching reference layouts.
 
     def room_sort_key(room_num: str) -> int:
         digits = "".join(ch for ch in str(room_num) if ch.isdigit())
