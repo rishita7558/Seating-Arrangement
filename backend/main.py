@@ -1,4 +1,5 @@
 import os
+import random
 import sys
 import tempfile
 import io
@@ -219,6 +220,7 @@ async def generate_seating_plans(
                     students=roster,
                     rooms=rooms_dict,
                     allow_same_course_everywhere=allow_relaxed,
+                    rng=random.Random(),
                 )
 
                 wb = build_workbook_for_date_slot(date=date, slot=slot, rooms=allocation.rooms)  # type: ignore[arg-type]

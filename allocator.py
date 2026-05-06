@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import random
 import re
 from dataclasses import dataclass
 from collections import deque
@@ -103,6 +104,7 @@ def pair_students_for_benches(
     *,
     allow_same_course_everywhere: bool,
     allow_same_course_if_forced: bool = False,
+    rng: Optional[random.Random] = None,
 ) -> Tuple[List[Tuple[Optional[str], Optional[str]]], List[str]]:
     """
     Returns (benches, unseated_rolls).
@@ -141,6 +143,15 @@ def pair_students_for_benches(
     group_queues: Dict[tuple[int, str], deque[StudentExam]] = {}
     for s in ordered:
         group_queues.setdefault((s.meta.joining_year, s.meta.branch_code), deque()).append(s)
+
+    # Per-group random rotation: each (year, branch) deque starts at a random
+    # offset, so cross-year pairing (e.g. 23bcs001 with 24bcs001) is no longer
+    # deterministic across runs. Within-group order is preserved with exactly
+    # one wrap-around per group, matching the bench-rotation behavior.
+    if rng is not None:
+        for q in group_queues.values():
+            if len(q) > 1:
+                q.rotate(-rng.randrange(len(q)))
 
     # Branch ordering for "finish a branch then next" visual continuity.
     # Smaller rank = earlier preference.
@@ -357,6 +368,7 @@ def allocate_date_slot(
     rooms: Dict[str, dict],
     room_order: Optional[Sequence[str]] = None,
     allow_same_course_everywhere: bool = False,
+    rng: Optional[random.Random] = None,
 ) -> DateSlotAllocation:
     student_objs: List[StudentExam] = []
     roll_to_course: Dict[str, str] = {}
@@ -378,7 +390,16 @@ def allocate_date_slot(
         student_objs,
         allow_same_course_everywhere=allow_same_course_everywhere,
         allow_same_course_if_forced=_is_overflow(len(student_objs), rooms),
+        rng=rng,
     )
+
+    # Optional per-call randomness: rotate the bench list so the first room
+    # doesn't always start with the first bench. Branch-flow continuity is
+    # preserved (rotation keeps consecutive order, with one wrap-around).
+    if rng is not None and benches:
+        rotation = rng.randrange(len(benches))
+        if rotation:
+            benches = list(benches[rotation:]) + list(benches[:rotation])
 
     def room_sort_key(room_num: str) -> int:
         digits = "".join(ch for ch in str(room_num) if ch.isdigit())
