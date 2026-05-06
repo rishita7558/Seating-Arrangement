@@ -76,7 +76,12 @@ export default function App() {
   const [uploadedFiles, setUploadedFiles] = useState(initialFiles);
   const [processedData, setProcessedData] = useState(null);
   const [groupedData, setGroupedData] = useState(null);
-  const [loading, setLoading] = useState({ upload: false, group: false, dummy: false });
+  const [loading, setLoading] = useState({
+    upload: false,
+    group: false,
+    dummy: false,
+    generate: false,
+  });
   const [error, setError] = useState("");
   const [statusMessage, setStatusMessage] = useState("");
   const [steps, setSteps] = useState(resetSteps());
@@ -155,7 +160,6 @@ export default function App() {
           status: index === 0 ? "done" : "done",
         }))
       );
-      setUploadedFiles(initialFiles);
     } catch (submitError) {
       setError(submitError instanceof Error ? submitError.message : "Processing failed.");
       setSteps((prevSteps) => updateStepStatus(prevSteps, 0, "error"));
@@ -194,6 +198,40 @@ export default function App() {
       setError(groupError instanceof Error ? groupError.message : "Slot data failed.");
     } finally {
       setLoading((prev) => ({ ...prev, group: false }));
+    }
+  };
+
+  const handleGenerateSeatingPlans = async () => {
+    if (!isUploadReady) {
+      setError("Please select all three CSV files before generating seating plans.");
+      return;
+    }
+
+    setError("");
+    setStatusMessage("");
+    setLoading((prev) => ({ ...prev, generate: true }));
+    try {
+      const response = await fetch("/generate", {
+        method: "POST",
+        body: buildFormData(),
+      });
+
+      if (!response.ok) {
+        const errorText = await response.text();
+        throw new Error(errorText || "Failed to generate seating plans");
+      }
+
+      const payload = await response.json();
+      const count = Array.isArray(payload?.excel_files) ? payload.excel_files.length : 0;
+      setStatusMessage(
+        `Generated ${count} Excel file(s) in the output folder: ${payload?.output_dir || "output"}`
+      );
+    } catch (generateError) {
+      setError(
+        generateError instanceof Error ? generateError.message : "Failed to generate seating plans."
+      );
+    } finally {
+      setLoading((prev) => ({ ...prev, generate: false }));
     }
   };
 
@@ -294,6 +332,19 @@ export default function App() {
                 }
               >
                 {loading.dummy ? "Loading..." : "Load Dummy Data"}
+              </button>
+              <button
+                type="button"
+                onClick={handleGenerateSeatingPlans}
+                disabled={loading.generate}
+                className={
+                  "inline-flex items-center justify-center rounded-full px-6 py-3 text-sm font-semibold transition " +
+                  (loading.generate
+                    ? "cursor-not-allowed bg-slate-200 text-slate-500"
+                    : "bg-emerald-600 text-white hover:bg-emerald-500")
+                }
+              >
+                {loading.generate ? "Generating plans..." : "Generate Seating Plans (ZIP)"}
               </button>
             </div>
             <ProcessingSteps steps={steps} />
