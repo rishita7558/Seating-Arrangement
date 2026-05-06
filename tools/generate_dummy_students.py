@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import csv
 import random
+import secrets
 import sys
 from collections import Counter, defaultdict
 from pathlib import Path
@@ -37,8 +38,6 @@ if str(ROOT_DIR) not in sys.path:
     sys.path.append(str(ROOT_DIR))
 
 from ingestion import load_timetable
-
-SEED = 42
 
 FOURTH_SEM_BCS_COURSES = ["CS206", "CS265", "CS266", "CS267", "CS304"]
 FOURTH_SEM_BDS_COURSES = ["DA263", "DA264", "DA265"]
@@ -204,7 +203,9 @@ def _print_report(rows: List[Tuple[str, str]]) -> None:
 
 
 def main() -> None:
-    rng = random.Random(SEED)
+    # Full randomness by default (new dataset each run) while staying deterministic
+    # within a single run and still enforcing all constraints.
+    rng = random.Random(secrets.randbits(64))
 
     timetable_path = ROOT_DIR / "Input" / "course_data.csv"
     timetable_df = load_timetable(str(timetable_path))
@@ -227,12 +228,9 @@ def main() -> None:
         sys.exit(1)
 
     out_csv = ROOT_DIR / "Input" / "student_data.csv"
-    out_xlsx = ROOT_DIR / "Input" / "student_data.xlsx"
     _write_csv(rows, out_csv)
-    _write_xlsx(rows, out_xlsx)
 
     print(f"wrote {out_csv}")
-    print(f"wrote {out_xlsx}")
     _print_report(rows)
     print("conflict check: OK")
 

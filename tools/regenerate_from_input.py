@@ -1,4 +1,5 @@
 import io
+import random
 import sys
 from pathlib import Path
 
@@ -77,6 +78,7 @@ def main() -> None:
                 students=roster,
                 rooms=rooms,
                 allow_same_course_everywhere=allow_relaxed,
+                rng=random.Random(),
             )
 
             wb = build_workbook_for_date_slot(date=date, slot=slot, rooms=allocation.rooms)  # type: ignore[arg-type]
