@@ -7,9 +7,12 @@ export default defineConfig({
   server: {
     proxy: {
       "/upload": "http://localhost:8000",
+      "/process": "http://localhost:8000",
       "/group": "http://localhost:8000",
       "/dummy": "http://localhost:8000",
       "/generate": "http://localhost:8000",
+      "/files": "http://localhost:8000",
+      "/download-zip": "http://localhost:8000",
     },
   },
 })
