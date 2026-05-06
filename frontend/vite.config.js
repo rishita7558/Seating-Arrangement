@@ -9,6 +9,7 @@ export default defineConfig({
       "/upload": "http://localhost:8000",
       "/group": "http://localhost:8000",
       "/dummy": "http://localhost:8000",
+      "/generate": "http://localhost:8000",
     },
   },
 })

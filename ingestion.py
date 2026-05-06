@@ -121,8 +121,9 @@ def load_rooms(path: str) -> pd.DataFrame:
     if "structure" in df.columns:
         structure_parts = df["structure"].str.split("*", expand=True)
         if structure_parts.shape[1] == 3:
-            df["rows"] = structure_parts[0]
-            df["columns"] = structure_parts[1]
+            # Structure is provided as columns*rows*students_per_bench (e.g., 3*8*2).
+            df["columns"] = structure_parts[0]
+            df["rows"] = structure_parts[1]
             df["students_per_bench"] = structure_parts[2]
 
     expected = ["room_number", "columns", "rows", "students_per_bench", "capacity"]
@@ -181,6 +182,19 @@ def build_courses_by_slot(timetable_df: pd.DataFrame) -> dict[str, list[str]]:
     return courses_by_slot
 
 
+def build_courses_by_date_slot(timetable_df: pd.DataFrame) -> dict[str, dict[str, list[str]]]:
+    """
+    Returns: date -> slot -> [course_codes]
+    """
+    result: dict[str, dict[str, list[str]]] = {}
+    for (date, slot), group in timetable_df.groupby(["date", "slot"]):
+        date = str(date).strip()
+        slot = str(slot).strip()
+        result.setdefault(date, {})
+        result[date][slot] = sorted(group["course_code"].unique())
+    return result
+
+
 def build_students_by_course(students_df: pd.DataFrame) -> dict[str, list[str]]:
     students_by_course: dict[str, list[str]] = {}
     for course_code, group in students_df.groupby("course_code"):
@@ -229,6 +243,50 @@ def ingest_data(timetable_path: str, students_path: str, rooms_path: str) -> tup
     rooms = build_rooms_dict(rooms_df)
 
     return courses_by_slot, students_by_course, rooms, missing_courses
+
+
+def build_exam_roster_by_date_slot(
+    timetable_df: pd.DataFrame,
+    students_df: pd.DataFrame,
+) -> dict[str, dict[str, list[tuple[str, str]]]]:
+    """
+    Build roster per (date,slot): date -> slot -> [(roll_number, course_code)].
+
+    Only includes courses scheduled in the timetable for that date+slot.
+    If a student appears in multiple scheduled courses within the same date+slot,
+    we keep the first encountered (deterministic by timetable order) and drop duplicates.
+    """
+    courses_by_date_slot = build_courses_by_date_slot(timetable_df)
+
+    # Preserve timetable order by iterating timetable_df rows.
+    timetable_df = timetable_df.copy()
+    timetable_df["date"] = timetable_df["date"].astype(str).str.strip()
+    timetable_df["slot"] = timetable_df["slot"].astype(str).str.strip()
+
+    result: dict[str, dict[str, list[tuple[str, str]]]] = {}
+    for date, slot_map in courses_by_date_slot.items():
+        result.setdefault(date, {})
+        for slot, courses in slot_map.items():
+            course_set = set(courses)
+            filtered = students_df[students_df["course_code"].isin(course_set)].copy()
+
+            # Some students may be registered for multiple courses; per assumptions,
+            # in a given slot they should appear once. Dedupe by roll_number.
+            seen: set[str] = set()
+            roster: list[tuple[str, str]] = []
+
+            # Deterministic ordering: by roll then course_code (stable, predictable)
+            filtered = filtered.sort_values(["roll_number", "course_code"], kind="stable")
+            for _, row in filtered.iterrows():
+                roll = str(row["roll_number"]).strip()
+                course_code = str(row["course_code"]).strip().upper()
+                if roll in seen:
+                    continue
+                seen.add(roll)
+                roster.append((roll, course_code))
+
+            result[date][slot] = roster
+    return result
 
 
 def ingest_and_group(

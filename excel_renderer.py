@@ -1,0 +1,347 @@
+from __future__ import annotations
+
+from dataclasses import dataclass
+from typing import Iterable, Literal, Optional
+
+from openpyxl import Workbook
+from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
+from openpyxl.utils import get_column_letter
+from openpyxl.worksheet.worksheet import Worksheet
+
+from allocator import RoomAllocation, parse_roll_meta
+
+
+class ExcelRenderError(Exception):
+    """Raised when Excel rendering fails."""
+
+
+Orientation = Literal["board_facing", "window_facing"]
+
+
+@dataclass(frozen=True)
+class SheetContext:
+    room_number: str
+    date: str
+    slot: Literal["FN", "AN"]
+    orientation: Orientation
+
+
+_THIN = Side(style="thin", color="000000")
+_BORDER_THIN = Border(left=_THIN, right=_THIN, top=_THIN, bottom=_THIN)
+_CENTER = Alignment(horizontal="center", vertical="center", wrap_text=True)
+_BOLD = Font(bold=True)
+_FILL_GREY = PatternFill("solid", fgColor="D9D9D9")
+_FILL_WORST_CASE = PatternFill("solid", fgColor="FFC7CE")  # light red
+_FONT_WORST_CASE = Font(bold=True, color="9C0006")
+
+def _roll_branch(roll: Optional[str]) -> Optional[str]:
+    if not roll:
+        return None
+    try:
+        return parse_roll_meta(roll).branch_code
+    except Exception:
+        return None
+
+
+def _choose_display_order(
+    *,
+    prev_left_branch: Optional[str],
+    prev_right_branch: Optional[str],
+    a: Optional[str],
+    b: Optional[str],
+) -> tuple[Optional[str], Optional[str], Optional[str], Optional[str]]:
+    """
+    Choose whether to swap (a,b) for display to keep branch flow continuous
+    within a *single COLx* down the rows.
+
+    This is dynamic: it uses the previous displayed branches for the left/right
+    seat cells in this column to minimize changes.
+    """
+    if not a or not b:
+        left = a
+        right = b
+        return left, right, _roll_branch(left), _roll_branch(right)
+
+    a_branch = _roll_branch(a)
+    b_branch = _roll_branch(b)
+
+    # Score an ordering: higher is better.
+    # - Prefer keeping the same branch as previous row in the same seat column.
+    # - If both options tie, keep the original order (stable).
+    def score(left_branch: Optional[str], right_branch: Optional[str]) -> int:
+        s = 0
+        if prev_left_branch is not None and left_branch == prev_left_branch:
+            s += 2
+        if prev_right_branch is not None and right_branch == prev_right_branch:
+            s += 2
+        # weak preference: keep same-branch pairs aligned (helps avoid oscillation)
+        if left_branch is not None and left_branch == right_branch:
+            s += 1
+        return s
+
+    score_keep = score(a_branch, b_branch)
+    score_swap = score(b_branch, a_branch)
+
+    if score_swap > score_keep:
+        return b, a, b_branch, a_branch
+    return a, b, a_branch, b_branch
+
+
+def _set_col_widths(ws: Worksheet, start_col: int, seat_cols: int) -> None:
+    # Provide enough width for roll numbers, and narrow marker columns.
+    for ci in range(1, start_col):
+        ws.column_dimensions[get_column_letter(ci)].width = 4.0
+    for ci in range(start_col, start_col + seat_cols):
+        ws.column_dimensions[get_column_letter(ci)].width = 12.0
+    for ci in range(start_col + seat_cols, start_col + seat_cols + 4):
+        ws.column_dimensions[get_column_letter(ci)].width = 4.0
+
+
+def _merge_box(ws: Worksheet, r1: int, c1: int, r2: int, c2: int, value: str, bold: bool = True) -> None:
+    ws.merge_cells(start_row=r1, start_column=c1, end_row=r2, end_column=c2)
+    cell = ws.cell(row=r1, column=c1, value=value)
+    cell.alignment = _CENTER
+    if bold:
+        cell.font = _BOLD
+    # Apply border to all cells in the merged range
+    for r in range(r1, r2 + 1):
+        for c in range(c1, c2 + 1):
+            ws.cell(row=r, column=c).border = _BORDER_THIN
+
+
+def _border_range(ws: Worksheet, r1: int, c1: int, r2: int, c2: int, fill_grey: bool = False) -> None:
+    for r in range(r1, r2 + 1):
+        for c in range(c1, c2 + 1):
+            cell = ws.cell(row=r, column=c)
+            cell.border = _BORDER_THIN
+            cell.alignment = _CENTER
+            if fill_grey:
+                cell.fill = _FILL_GREY
+
+
+def _render_board_facing(ws: Worksheet, room: RoomAllocation, ctx: SheetContext) -> None:
+    rows, cols = room.rows, room.cols
+    seat_cols = cols * 2
+
+    # Layout anchors (chosen to resemble the screenshot)
+    grid_top = 5
+    grid_left = 3  # column C
+    data_top = grid_top + 1
+    data_bottom = data_top + rows - 1
+    grid_right = grid_left + seat_cols - 1
+
+    _set_col_widths(ws, grid_left, seat_cols)
+
+    # Header: Room box (left)
+    ws.cell(row=2, column=grid_left - 1, value="Room").alignment = Alignment(horizontal="right", vertical="center")
+    _merge_box(ws, 2, grid_left, 2, grid_left + 1, ctx.room_number, bold=True)
+
+    # Header: BOARD (center)
+    board_left = grid_left + max(0, (seat_cols // 2) - 2)
+    board_right = min(grid_right, board_left + 3)
+    _merge_box(ws, 1, board_left, 2, board_right, "BOARD", bold=True)
+
+    # Header: Date + session (right)
+    ws.cell(row=1, column=grid_right + 2, value="Date").alignment = Alignment(horizontal="left", vertical="center")
+    ws.cell(row=1, column=grid_right + 4, value=ctx.date).alignment = Alignment(horizontal="left", vertical="center")
+    ws.cell(row=2, column=grid_right + 2, value="session").alignment = Alignment(horizontal="left", vertical="center")
+    _merge_box(ws, 2, grid_right + 4, 2, grid_right + 5, ctx.slot, bold=True)
+
+    # Side markers: WINDOW (left) and DOOR (right)
+    _merge_box(ws, data_top, grid_left - 2, data_bottom, grid_left - 2, "WINDOW", bold=True)
+    _merge_box(ws, data_top, grid_right + 2, data_bottom, grid_right + 2, "DOOR", bold=True)
+
+    # Grid header COL1..COLn (merged across 2 seat columns each)
+    for ci in range(cols):
+        c_start = grid_left + ci * 2
+        c_end = c_start + 1
+        _merge_box(ws, grid_top, c_start, grid_top, c_end, f"COL{ci+1}", bold=True)
+
+    # Apply base borders + default grey fill first (so later highlights can override).
+    _border_range(ws, data_top, grid_left, data_bottom, grid_right, fill_grey=True)
+
+    # Grid values: each bench has two adjacent seats
+    worst_case_found = False
+    for c in range(cols):
+        prev_left_branch: Optional[str] = None
+        prev_right_branch: Optional[str] = None
+        for r in range(rows):
+            seat_a, seat_b = room.grid[r][c]
+            disp_a, disp_b, prev_left_branch, prev_right_branch = _choose_display_order(
+                prev_left_branch=prev_left_branch,
+                prev_right_branch=prev_right_branch,
+                a=seat_a,
+                b=seat_b,
+            )
+            cell_a = ws.cell(row=data_top + r, column=grid_left + c * 2, value=disp_a or "")
+            cell_b = ws.cell(row=data_top + r, column=grid_left + c * 2 + 1, value=disp_b or "")
+            cell_a.alignment = _CENTER
+            cell_b.alignment = _CENTER
+
+            if room.course_grid is not None and room.meta_grid is not None:
+                # Worst-case is based on actual bench pairing, not display ordering.
+                ca, cb = room.course_grid[r][c]
+                ma, mb = room.meta_grid[r][c]
+                if (
+                    ca
+                    and cb
+                    and ca == cb
+                    and ma is not None
+                    and mb is not None
+                    and ma.joining_year == mb.joining_year
+                    and ma.branch_code == mb.branch_code
+                ):
+                    worst_case_found = True
+                    cell_a.fill = _FILL_WORST_CASE
+                    cell_b.fill = _FILL_WORST_CASE
+                    cell_a.font = _FONT_WORST_CASE
+                    cell_b.font = _FONT_WORST_CASE
+
+    if worst_case_found:
+        # Room-level warning marker
+        _merge_box(
+            ws,
+            3,
+            grid_left,
+            3,
+            grid_right,
+            "WARNING: Worst-case pairing used (same year + same branch + same course)",
+            bold=True,
+        )
+        ws.cell(row=3, column=grid_left).fill = _FILL_WORST_CASE
+        ws.cell(row=3, column=grid_left).font = _FONT_WORST_CASE
+
+
+def _render_window_facing(ws: Worksheet, room: RoomAllocation, ctx: SheetContext) -> None:
+    """
+    Window-facing layout: rotate markers 90° with BOARD on the right.
+
+    Assumption (derived from rotation):
+      - WINDOW moves to top
+      - DOOR moves to bottom
+      - BOARD moves to right side
+    """
+    rows, cols = room.rows, room.cols
+    seat_cols = cols * 2
+
+    grid_top = 5
+    grid_left = 3
+    data_top = grid_top + 1
+    data_bottom = data_top + rows - 1
+    grid_right = grid_left + seat_cols - 1
+
+    _set_col_widths(ws, grid_left, seat_cols)
+
+    # Header: Room box (left)
+    ws.cell(row=2, column=grid_left - 1, value="Room").alignment = Alignment(horizontal="right", vertical="center")
+    _merge_box(ws, 2, grid_left, 2, grid_left + 1, ctx.room_number, bold=True)
+
+    # Header: Date + session (right)
+    ws.cell(row=1, column=grid_right + 2, value="Date").alignment = Alignment(horizontal="left", vertical="center")
+    ws.cell(row=1, column=grid_right + 4, value=ctx.date).alignment = Alignment(horizontal="left", vertical="center")
+    ws.cell(row=2, column=grid_right + 2, value="session").alignment = Alignment(horizontal="left", vertical="center")
+    _merge_box(ws, 2, grid_right + 4, 2, grid_right + 5, ctx.slot, bold=True)
+
+    # Markers per rotation: WINDOW top, DOOR bottom, BOARD right
+    _merge_box(ws, grid_top - 2, grid_left, grid_top - 2, grid_right, "WINDOW", bold=True)
+    _merge_box(ws, data_bottom + 2, grid_left, data_bottom + 2, grid_right, "DOOR", bold=True)
+    _merge_box(ws, data_top, grid_right + 2, data_bottom, grid_right + 2, "BOARD", bold=True)
+
+    # Grid header COL1..COLn
+    for ci in range(cols):
+        c_start = grid_left + ci * 2
+        c_end = c_start + 1
+        _merge_box(ws, grid_top, c_start, grid_top, c_end, f"COL{ci+1}", bold=True)
+
+    # Apply base borders + default grey fill first (so later highlights can override).
+    _border_range(ws, data_top, grid_left, data_bottom, grid_right, fill_grey=True)
+
+    worst_case_found = False
+    for c in range(cols):
+        prev_left_branch: Optional[str] = None
+        prev_right_branch: Optional[str] = None
+        for r in range(rows):
+            seat_a, seat_b = room.grid[r][c]
+            disp_a, disp_b, prev_left_branch, prev_right_branch = _choose_display_order(
+                prev_left_branch=prev_left_branch,
+                prev_right_branch=prev_right_branch,
+                a=seat_a,
+                b=seat_b,
+            )
+            cell_a = ws.cell(row=data_top + r, column=grid_left + c * 2, value=disp_a or "")
+            cell_b = ws.cell(row=data_top + r, column=grid_left + c * 2 + 1, value=disp_b or "")
+            cell_a.alignment = _CENTER
+            cell_b.alignment = _CENTER
+
+            if room.course_grid is not None and room.meta_grid is not None:
+                ca, cb = room.course_grid[r][c]
+                ma, mb = room.meta_grid[r][c]
+                if (
+                    ca
+                    and cb
+                    and ca == cb
+                    and ma is not None
+                    and mb is not None
+                    and ma.joining_year == mb.joining_year
+                    and ma.branch_code == mb.branch_code
+                ):
+                    worst_case_found = True
+                    cell_a.fill = _FILL_WORST_CASE
+                    cell_b.fill = _FILL_WORST_CASE
+                    cell_a.font = _FONT_WORST_CASE
+                    cell_b.font = _FONT_WORST_CASE
+
+    if worst_case_found:
+        _merge_box(
+            ws,
+            3,
+            grid_left,
+            3,
+            grid_right,
+            "WARNING: Worst-case pairing used (same year + same branch + same course)",
+            bold=True,
+        )
+        ws.cell(row=3, column=grid_left).fill = _FILL_WORST_CASE
+        ws.cell(row=3, column=grid_left).font = _FONT_WORST_CASE
+
+
+def render_room_sheet(ws: Worksheet, room: RoomAllocation, *, date: str, slot: Literal["FN", "AN"]) -> None:
+    # Orientation rule from your SRS: 4x6 => board-facing; 3x8 => window-facing.
+    # Otherwise, infer board-facing by default.
+    if room.cols == 3 and room.rows == 8:
+        orientation: Orientation = "window_facing"
+    else:
+        orientation = "board_facing"
+
+    ctx = SheetContext(
+        room_number=room.room_number,
+        date=date,
+        slot=slot,
+        orientation=orientation,
+    )
+    ws.title = room.room_number
+    ws.sheet_view.showGridLines = False
+
+    if orientation == "board_facing":
+        _render_board_facing(ws, room, ctx)
+    else:
+        _render_window_facing(ws, room, ctx)
+
+
+def build_workbook_for_date_slot(
+    *,
+    date: str,
+    slot: Literal["FN", "AN"],
+    rooms: Iterable[RoomAllocation],
+) -> Workbook:
+    wb = Workbook()
+    # remove default sheet
+    default = wb.active
+    wb.remove(default)
+
+    for room in rooms:
+        ws = wb.create_sheet(title=room.room_number)
+        render_room_sheet(ws, room, date=date, slot=slot)
+
+    return wb
+
