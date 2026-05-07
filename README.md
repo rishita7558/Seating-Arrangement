@@ -1,33 +1,49 @@
 # Seating Arrangement System
 
-A CSV-driven seating arrangement system with a React + Tailwind frontend and a FastAPI backend.
+Automates exam seating allocation from CSV inputs (course timetable, student registrations, and classroom configurations) to generate structured FN/AN seating plans with allocation constraints.
+
+## Features
+
+- Upload CSV files: course_data, student_data, classroom_data
+- Automatic saving of uploaded files to the Input folder
+- Data validation and preprocessing
+- Student grouping by FN/AN slot
+- Seat allocation with basic rules (adjacent seats prefer different courses; same course allowed only in overflow)
+- Excel output generation with FN and AN sheets
+- Output file viewer in the UI
+- Download individual output files or a ZIP bundle
+- Expandable UI sections for easier review
+- Dummy data support for quick demos
 
 ## Project structure
 
-- backend/ - FastAPI server
 - frontend/ - React UI (Vite + Tailwind)
-- Input/ - Sample CSV files
-- ingestion.py, grouping.py - core processing modules
+- backend/ - FastAPI server
+- Input/ - Uploaded and sample CSV files
+- output/ - Generated seating plan files
+- src/ - Core allocation and processing modules
 
-## Prerequisites
+## Input format
 
-- Python 3.10+
-- Node.js 18+
+course_data.csv
+- course_code
+- course_name
+- date
+- slot
 
-## Run the backend
+student_data.csv
+- roll_number
+- course_code
 
-From the repo root:
+classroom_data.csv
+- room_number
+- rows
+- columns
+- capacity
 
-```bash
-py -m pip install -r backend/requirements.txt
-py backend/main.py
-```
+## How to run
 
-The backend runs on http://localhost:8000
-
-## Run the frontend
-
-From the repo root:
+Frontend
 
 ```bash
 cd frontend
@@ -35,30 +51,43 @@ npm install
 npm run dev
 ```
 
-The frontend runs on the URL shown in the terminal (usually http://localhost:5173 or 5174).
+Backend
 
-## How to use the website
+```bash
+cd backend
+pip install -r requirements.txt
+uvicorn main:app --reload
+```
 
-1. Open the frontend URL in your browser.
-2. Upload the three CSV files:
-   - Timetable CSV: Input/course_data.csv
-   - Student List CSV: Input/student_data.csv
-   - Room Configuration CSV: Input/classroom_data.csv
-3. Click Process Data to parse and validate files.
-4. Review the summaries:
-   - Courses by Slot
-   - Students by Course
-   - Rooms Summary
-5. Click Generate Grouped Data to build slot-wise grouped output.
-6. Use Show Full Student List to reveal roll numbers per course.
-7. (Optional) Open the Developer Debug Panel to view raw JSON and copy it.
+## Usage
 
-## API endpoints
+1. Upload the three CSV files.
+2. Process data to validate and preprocess inputs.
+3. Review grouped data by slot.
+4. Generate seating plans.
+5. View or download the output Excel files.
 
-- POST /upload - accepts the three CSV files
-- POST /group - accepts courses_by_slot and students_by_course
+## Output description
 
-## Notes
+- Files are stored in the output folder
+- Naming format:
+   - DD-MM-YYYY_FN.xlsx
+   - DD-MM-YYYY_AN.xlsx
+   - unseated.xlsx
+- Each file contains:
+   - Room layout
+   - Bench-wise roll numbers
+   - Orientation notes (board/window/door)
 
-- If a course exists in the timetable but has no students, it is returned as a warning in the upload response.
-- Vite is configured to proxy /upload and /group to the backend on port 8000.
+## Constraints and rules
+
+- Adjacent seats are assigned different courses when possible.
+- Same-course adjacency is allowed only during overflow.
+- Supports 48- and 56-seat room layouts.
+
+
+## Future improvements
+
+- Integration with timetable systems
+- Authentication and role-based access
+- Real-time updates during processing
