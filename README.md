@@ -26,20 +26,19 @@ Automates exam seating allocation from CSV inputs (course timetable, student reg
 ## Input format
 
 course_data.csv
-- course_code
-- course_name
-- date
-- slot
+- Course Code
+- Course Name
+- Date
+- Slot (FN/AN)
 
 student_data.csv
-- roll_number
-- course_code
+- Roll Number
+- Registered Course
 
 classroom_data.csv
-- room_number
-- rows
-- columns
-- capacity
+- Room
+- Seating Capacity
+- Structure
 
 ## How to run
 
