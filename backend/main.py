@@ -10,7 +10,7 @@ from typing import Any
 
 import pandas as pd
 from fastapi import Body, FastAPI, File, HTTPException, UploadFile
-from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, StreamingResponse
 from fastapi.middleware.cors import CORSMiddleware
 
 ROOT_DIR = Path(__file__).resolve().parents[1]
@@ -22,7 +22,7 @@ OUTPUT_DIR = ROOT_DIR / "output"
 EXCEL_MIME = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
 
 from grouping import build_slot_data
-from allocator import allocate_date_slot
+from allocator import AllocationError, allocate_date_slot
 from ingestion import (
     DataIngestionError,
     ingest_and_group,
@@ -123,6 +123,51 @@ def _list_output_files() -> list[Path]:
     return sorted(path for path in OUTPUT_DIR.iterdir() if path.is_file() and path.suffix == ".xlsx")
 
 
+def _render_workbook_preview(path: Path) -> str:
+    sheets = pd.read_excel(path, sheet_name=None, dtype=str)
+    sections = []
+    for name, df in sheets.items():
+        safe_df = df.fillna("")
+        table_html = safe_df.to_html(index=False, classes="sheet-table", escape=True)
+        sections.append(
+            "\n".join(
+                [
+                    f"<section class=\"sheet\">",
+                    f"<h2>{name}</h2>",
+                    table_html,
+                    "</section>",
+                ]
+            )
+        )
+
+    body = "\n".join(sections) if sections else "<p>No data found.</p>"
+    return "\n".join(
+        [
+            "<!doctype html>",
+            "<html lang=\"en\">",
+            "<head>",
+            "<meta charset=\"utf-8\" />",
+            "<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\" />",
+            f"<title>Preview: {path.name}</title>",
+            "<style>",
+            "body { font-family: Arial, sans-serif; margin: 24px; color: #0f172a; }",
+            "h1 { font-size: 20px; margin-bottom: 16px; }",
+            "h2 { font-size: 16px; margin: 20px 0 8px; }",
+            ".sheet { margin-bottom: 28px; }",
+            ".sheet-table { border-collapse: collapse; width: 100%; font-size: 12px; }",
+            ".sheet-table th, .sheet-table td { border: 1px solid #e2e8f0; padding: 6px; }",
+            ".sheet-table th { background: #f8fafc; text-align: left; }",
+            "</style>",
+            "</head>",
+            "<body>",
+            f"<h1>{path.name}</h1>",
+            body,
+            "</body>",
+            "</html>",
+        ]
+    )
+
+
 @app.post("/upload")
 async def upload_files(
     course_data: UploadFile = File(...),
@@ -188,6 +233,8 @@ async def process_saved_files():
         }
     except DataIngestionError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except AllocationError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
     except pd.errors.ParserError as exc:
         raise HTTPException(status_code=400, detail="Invalid CSV format") from exc
 
@@ -243,6 +290,23 @@ async def download_output_file(filename: str):
         filename=filename,
         headers={"Content-Disposition": f"inline; filename=\"{filename}\""},
     )
+
+
+@app.get("/preview/{filename}")
+async def preview_output_file(filename: str):
+    if not filename.endswith(".xlsx"):
+        raise HTTPException(status_code=404, detail="File not found")
+
+    candidate = (OUTPUT_DIR / filename).resolve()
+    if not _is_safe_output_path(candidate) or not candidate.exists():
+        raise HTTPException(status_code=404, detail="File not found")
+
+    try:
+        html = _render_workbook_preview(candidate)
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail="Failed to render preview") from exc
+
+    return HTMLResponse(content=html)
 
 
 @app.get("/download-zip")

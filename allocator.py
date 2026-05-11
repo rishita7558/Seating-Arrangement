@@ -62,13 +62,16 @@ def _is_overflow(student_count: int, rooms: Dict[str, dict]) -> bool:
     return student_count > total_capacity
 
 
-_ROLL_RE = re.compile(r"^(?P<yy>\d{2})(?P<program>[a-zA-Z])(?P<branch>[a-zA-Z]{2})(?P<serial>\d+)$")
+_ROLL_RE = re.compile(
+    r"^(?P<yy>\d{2})(?P<program>(?:PHD|[a-zA-Z]))(?P<branch>[a-zA-Z]{2})(?P<serial>\d+)$",
+    re.IGNORECASE,
+)
 
 
 def parse_roll_meta(roll: str) -> RollMeta:
     """
-    Parse roll numbers like 24bcs132 into:
-      joining_year=24, program='b', branch_code='cs', serial=132
+    Parse roll numbers like 24bcs132 or 25PHDEC05 into:
+      joining_year=24, program='b' or 'phd', branch_code='cs', serial=132
     """
     m = _ROLL_RE.match(str(roll).strip())
     if not m:

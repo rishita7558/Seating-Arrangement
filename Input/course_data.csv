@@ -1,42 +1,45 @@
-Course Code,Course Name,Date,Slot (FN/AN)
-CS310,Database Management System,13-02-2026,FN
-CS266,Database Management System,13-02-2026,FN
-CS370,Remote Sensing and Applications,13-02-2026,FN
-EC268,Embedded System Design,13-02-2026,FN
-DS351,Statistics for Health Technology,13-02-2026,FN
-CS368,Computer Architecture for Al Systems,13-02-2026,FN
-CS371,GPU Computing,13-02-2026,FN
-CS369,Software Design and Architecture,13-02-2026,FN
-DA263,Big Data Analytics,13-02-2026,FN
-EC367,Industrial IoT,16-02-2026,FN
-CS458,Natural Language Processing,16-02-2026,FN
-CS205,Graph Theory,16-02-2026,FN
-CS265,Software Engineering,16-02-2026,FN
-DA265,Deep Learning,16-02-2026,FN
-EC267,Digital Signal Processing,16-02-2026,FN
-CS267,Systems and Usable Security,17-02-2026,FN
-CS307,Machine Learning,17-02-2026,FN
-EC307,Wireless Communication,17-02-2026,FN
-DA264,Database Management and Warehousing,17-02-2026,FN
-EC265,Linear Integrated Circuits,17-02-2026,FN
-CS472,Bioinformatics,18-02-2026,FN
-DS452,Advanced Optimization Techniques,18-02-2026,FN
-EC255,Embedded Intelligent Sensing Systems,18-02-2026,FN
-DA351,Explainable Al,19-02-2026,FN
-EC456,Reinforcement Learning,19-02-2026,FN
-CS208,Computer Architecture,19-02-2026,FN
-EC264,Analog and Digital Communication,19-02-2026,FN
-CS304,Artificial intelligence,19-02-2026,FN
-CS206,Theory Of Computing,20-02-2026,FN
-ASD353,Quantum Hardware and Systems,20-02-2026,FN
-DA353,Cloud Computing and Al Services,20-02-2026,FN
-EC301,Introduction to VLSI Design,20-02-2026,FN
-CS455,Blockchain Technology,20-02-2026,FN
-DA354,Federated Learning,20-02-2026,FN
-DA352,Full Stack Development II,23-02-2026,FN
-IE253,Sustainable Supply Chain Management,23-02-2026,FN
-CS372,Biometric Security and Forensics,23-02-2026,FN
-EC366,Device-Circuit Co-Design,23-02-2026,FN
-EC272,VLSI Physical Design,23-02-2026,FN
-DS357,Large Language Models,18-02-2026,AN
-CS373,DevSecOps,23-02-2026,AN
+course_code,course_name,date,slot
+CS469,Virtualization and Cloud Computing,15-04-2026,FN
+EC301,Introduction to VLSI Design,15-04-2026,FN
+CS464,Deep Learning for Computer Vision,15-04-2026,FN
+CS304,Artificial Intelligence,15-04-2026,FN
+DA263,Big Data Analytics,15-04-2026,FN
+CS267,Systems and Usable Security (Sec B),16-04-2026,FN
+HS261,Ethics and Values,16-04-2026,FN
+CS370,Remote Sensing and Applications,16-04-2026,FN
+DS351,Statistics for Health Technology,16-04-2026,FN
+CS368,Computer Architecture for AI Systems,16-04-2026,FN
+EC456,Reinforcement Learning,16-04-2026,FN
+CS371,GPU Computing,16-04-2026,FN
+CS369,Software Design and Architecture,16-04-2026,FN
+CS265,Software Engineering (Sec A),16-04-2026,FN
+CS206,Theory Of Computing,17-04-2026,FN
+DA353,Cloud Computing and AI Services,17-04-2026,FN
+EC268,Embedded System Design,17-04-2026,FN
+DA355,Mathematics for Modern Applications,17-04-2026,FN
+DA354,Federated Learning,17-04-2026,FN
+DS452,Advanced Optimization Techniques,17-04-2026,FN
+DS358,Deep Speech Processing,17-04-2026,FN
+CS206,Database Management System,18-04-2026,FN
+DA265,Deep Learning,18-04-2026,FN
+EC272,VLSI Physical Design,18-04-2026,FN
+CS208,Computer Architecture,20-04-2026,FN
+CS310,Database Management System,20-04-2026,FN
+ASD353,Quantum Hardware and Systems,20-04-2026,FN
+EC257,Causal Inference,20-04-2026,FN
+CS252,Digital Forensics,20-04-2026,FN
+EC367,Industrial IoT,21-04-2026,FN
+DA351,Explainable AI,21-04-2026,FN
+EC264,Analog and Digital Communication,21-04-2026,FN
+DA264,Database Management and Warehousing,21-04-2026,FN
+CS372,Biometric Security and Forensics,22-04-2026,FN
+CS266,Database Management System,22-04-2026,FN
+EC266,Control System,22-04-2026,FN
+CS261,Operating System,23-04-2026,FN
+CS307,Machine Learning,23-04-2026,FN
+CS253,Time Series Forecasting and Applications,23-04-2026,FN
+EC307,Wireless Communication,23-04-2026,FN
+CS472,Bioinformatics,24-04-2026,FN
+DS357,Large Language Models,24-04-2026,FN
+DS308,Data Security and Privacy,25-04-2026,FN
+CS373,DevSecOps,15-04-2026,AN
