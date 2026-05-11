@@ -414,6 +414,7 @@ export default function App() {
 
         <section className="mt-10 grid gap-6">
           <CollapsibleSection title="Output Files" defaultOpen={false}>
+            <div className="max-h-[520px] overflow-y-auto pr-2">
             <div className="flex flex-wrap items-center justify-between gap-4 rounded-2xl border border-slate-200 bg-white px-5 py-4">
               <div>
                 <p className="text-sm font-semibold text-slate-900">Download all files</p>
@@ -513,6 +514,7 @@ export default function App() {
                 </div>
               </div>
             )}
+            </div>
           </CollapsibleSection>
         </section>
 
