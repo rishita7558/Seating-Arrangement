@@ -1,0 +1,45 @@
+course_code,course_name,date,slot
+CS469,Virtualization and Cloud Computing,15-04-2026,FN
+EC301,Introduction to VLSI Design,15-04-2026,FN
+CS464,Deep Learning for Computer Vision,15-04-2026,FN
+CS304,Artificial Intelligence,15-04-2026,FN
+DA263,Big Data Analytics,15-04-2026,FN
+CS267,Systems and Usable Security (Sec B),16-04-2026,FN
+HS261,Ethics and Values,16-04-2026,FN
+CS370,Remote Sensing and Applications,16-04-2026,FN
+DS351,Statistics for Health Technology,16-04-2026,FN
+CS368,Computer Architecture for AI Systems,16-04-2026,FN
+EC456,Reinforcement Learning,16-04-2026,FN
+CS371,GPU Computing,16-04-2026,FN
+CS369,Software Design and Architecture,16-04-2026,FN
+CS265,Software Engineering (Sec A),16-04-2026,FN
+CS206,Theory Of Computing,17-04-2026,FN
+DA353,Cloud Computing and AI Services,17-04-2026,FN
+EC268,Embedded System Design,17-04-2026,FN
+DA355,Mathematics for Modern Applications,17-04-2026,FN
+DA354,Federated Learning,17-04-2026,FN
+DS452,Advanced Optimization Techniques,17-04-2026,FN
+DS358,Deep Speech Processing,17-04-2026,FN
+CS206,Database Management System,18-04-2026,FN
+DA265,Deep Learning,18-04-2026,FN
+EC272,VLSI Physical Design,18-04-2026,FN
+CS208,Computer Architecture,20-04-2026,FN
+CS310,Database Management System,20-04-2026,FN
+ASD353,Quantum Hardware and Systems,20-04-2026,FN
+EC257,Causal Inference,20-04-2026,FN
+CS252,Digital Forensics,20-04-2026,FN
+EC367,Industrial IoT,21-04-2026,FN
+DA351,Explainable AI,21-04-2026,FN
+EC264,Analog and Digital Communication,21-04-2026,FN
+DA264,Database Management and Warehousing,21-04-2026,FN
+CS372,Biometric Security and Forensics,22-04-2026,FN
+CS266,Database Management System,22-04-2026,FN
+EC266,Control System,22-04-2026,FN
+CS261,Operating System,23-04-2026,FN
+CS307,Machine Learning,23-04-2026,FN
+CS253,Time Series Forecasting and Applications,23-04-2026,FN
+EC307,Wireless Communication,23-04-2026,FN
+CS472,Bioinformatics,24-04-2026,FN
+DS357,Large Language Models,24-04-2026,FN
+DS308,Data Security and Privacy,25-04-2026,FN
+CS373,DevSecOps,15-04-2026,AN

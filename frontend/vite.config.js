@@ -12,6 +12,7 @@ export default defineConfig({
       "/dummy": "http://localhost:8000",
       "/generate": "http://localhost:8000",
       "/files": "http://localhost:8000",
+      "/preview": "http://localhost:8000",
       "/download-zip": "http://localhost:8000",
     },
   },

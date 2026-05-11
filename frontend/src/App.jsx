@@ -129,6 +129,7 @@ export default function App() {
     return { byDate, unseated };
   }, [outputFiles]);
 
+
   const loadOutputFiles = async () => {
     setOutputLoading(true);
     setOutputError("");
@@ -417,7 +418,7 @@ export default function App() {
               <div>
                 <p className="text-sm font-semibold text-slate-900">Download all files</p>
                 <p className="text-xs text-slate-500">
-                  View and download the generated Excel files.
+                  Download the generated Excel files.
                 </p>
               </div>
               <a
@@ -478,14 +479,6 @@ export default function App() {
                       <div className="flex gap-3">
                         <a
                           href={file.url}
-                          target="_blank"
-                          rel="noreferrer"
-                          className="inline-flex flex-1 items-center justify-center rounded-full bg-white px-4 py-2 text-xs font-semibold text-slate-700 ring-1 ring-slate-200 transition hover:bg-slate-50"
-                        >
-                          View
-                        </a>
-                        <a
-                          href={file.url}
                           download
                           className="inline-flex flex-1 items-center justify-center rounded-full bg-slate-900 px-4 py-2 text-xs font-semibold text-white transition hover:bg-slate-800"
                         >
@@ -510,14 +503,6 @@ export default function App() {
                   </span>
                 </div>
                 <div className="mt-4 flex gap-3">
-                  <a
-                    href={outputSummary.unseated.url}
-                    target="_blank"
-                    rel="noreferrer"
-                    className="inline-flex flex-1 items-center justify-center rounded-full bg-white px-4 py-2 text-xs font-semibold text-red-700 ring-1 ring-red-200 transition hover:bg-red-50"
-                  >
-                    View
-                  </a>
                   <a
                     href={outputSummary.unseated.url}
                     download
@@ -558,6 +543,7 @@ export default function App() {
             </div>
           </CollapsibleSection>
         </section>
+
 
       </div>
     </div>
