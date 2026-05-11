@@ -46,6 +46,21 @@ app.add_middleware(
 )
 
 
+def _clear_output_dir() -> None:
+    OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
+    for entry in OUTPUT_DIR.iterdir():
+        try:
+            if entry.is_dir():
+                shutil.rmtree(entry)
+            else:
+                entry.unlink()
+        except OSError:
+            continue
+
+
+_clear_output_dir()
+
+
 def _ensure_csv(upload: UploadFile, label: str) -> None:
     if not upload.filename or not upload.filename.lower().endswith(".csv"):
         raise HTTPException(status_code=400, detail=f"{label} must be a .csv file")
