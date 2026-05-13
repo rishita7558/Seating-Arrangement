@@ -1,14 +1,14 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Iterable, Literal, Optional
+from typing import Iterable, List, Literal, Optional
 
 from openpyxl import Workbook
 from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
 from openpyxl.utils import get_column_letter
 from openpyxl.worksheet.worksheet import Worksheet
 
-from allocator import RoomAllocation, parse_roll_meta
+from allocator import RoomAllocation, RollMeta, parse_roll_meta
 
 
 class ExcelRenderError(Exception):
@@ -32,8 +32,32 @@ _CENTER = Alignment(horizontal="center", vertical="center", wrap_text=True)
 _BOLD = Font(bold=True)
 _FILL_LEFT = PatternFill("solid", fgColor="E6E6E6")
 _FILL_RIGHT = PatternFill("solid", fgColor="D0D0D0")
-_FILL_WORST_CASE = PatternFill("solid", fgColor="FFC7CE")  # light red
-_FONT_WORST_CASE = Font(bold=True, color="9C0006")
+# Same course on both seats, but not full worst-case (year/branch differ).
+_FILL_SAME_COURSE = PatternFill("solid", fgColor="FFEBEE")  # light red / pink
+_FONT_SAME_COURSE = Font(bold=True, color="B71C1C")
+# Worst-case: same course + same joining year + same branch.
+_FILL_WORST_CASE = PatternFill("solid", fgColor="E57373")  # darker red
+_FONT_WORST_CASE = Font(bold=True, color="7F0000")
+
+
+def _classify_bench_highlight(
+    ca: Optional[str],
+    cb: Optional[str],
+    ma: Optional[RollMeta],
+    mb: Optional[RollMeta],
+) -> Literal["none", "same_course", "worst"]:
+    """Uses actual bench pairing (course_grid/meta_grid), not display order."""
+    if not (ca and cb and ca == cb):
+        return "none"
+    if (
+        ma is not None
+        and mb is not None
+        and ma.joining_year == mb.joining_year
+        and ma.branch_code == mb.branch_code
+    ):
+        return "worst"
+    return "same_course"
+
 
 def _roll_branch(roll: Optional[str]) -> Optional[str]:
     if not roll:
@@ -163,6 +187,7 @@ def _render_board_facing(ws: Worksheet, room: RoomAllocation, ctx: SheetContext)
 
     # Grid values: each bench has two adjacent seats
     worst_case_found = False
+    same_course_bench_found = False
     for c in range(cols):
         prev_left_branch: Optional[str] = None
         prev_right_branch: Optional[str] = None
@@ -182,37 +207,47 @@ def _render_board_facing(ws: Worksheet, room: RoomAllocation, ctx: SheetContext)
             cell_b.fill = _FILL_RIGHT
 
             if room.course_grid is not None and room.meta_grid is not None:
-                # Worst-case is based on actual bench pairing, not display ordering.
                 ca, cb = room.course_grid[r][c]
                 ma, mb = room.meta_grid[r][c]
-                if (
-                    ca
-                    and cb
-                    and ca == cb
-                    and ma is not None
-                    and mb is not None
-                    and ma.joining_year == mb.joining_year
-                    and ma.branch_code == mb.branch_code
-                ):
+                kind = _classify_bench_highlight(ca, cb, ma, mb)
+                if kind == "worst":
                     worst_case_found = True
                     cell_a.fill = _FILL_WORST_CASE
                     cell_b.fill = _FILL_WORST_CASE
                     cell_a.font = _FONT_WORST_CASE
                     cell_b.font = _FONT_WORST_CASE
+                elif kind == "same_course":
+                    same_course_bench_found = True
+                    cell_a.fill = _FILL_SAME_COURSE
+                    cell_b.fill = _FILL_SAME_COURSE
+                    cell_a.font = _FONT_SAME_COURSE
+                    cell_b.font = _FONT_SAME_COURSE
 
     if worst_case_found:
-        # Room-level warning marker
         _merge_box(
             ws,
             3,
             grid_left,
             3,
             grid_right,
-            "WARNING: Worst-case pairing used (same year + same branch + same course)",
+            "WARNING: Dark red = worst-case (same year + same branch + same course). "
+            "Light red = same course only.",
             bold=True,
         )
         ws.cell(row=3, column=grid_left).fill = _FILL_WORST_CASE
         ws.cell(row=3, column=grid_left).font = _FONT_WORST_CASE
+    elif same_course_bench_found:
+        _merge_box(
+            ws,
+            3,
+            grid_left,
+            3,
+            grid_right,
+            "NOTE: Light red = same course code on both seats (not worst-case).",
+            bold=True,
+        )
+        ws.cell(row=3, column=grid_left).fill = _FILL_SAME_COURSE
+        ws.cell(row=3, column=grid_left).font = _FONT_SAME_COURSE
 
 
 def _render_window_facing(ws: Worksheet, room: RoomAllocation, ctx: SheetContext) -> None:
@@ -260,6 +295,7 @@ def _render_window_facing(ws: Worksheet, room: RoomAllocation, ctx: SheetContext
     _border_range(ws, data_top, grid_left, data_bottom, grid_right, fill_grey=False)
 
     worst_case_found = False
+    same_course_bench_found = False
     for c in range(cols):
         prev_left_branch: Optional[str] = None
         prev_right_branch: Optional[str] = None
@@ -281,20 +317,19 @@ def _render_window_facing(ws: Worksheet, room: RoomAllocation, ctx: SheetContext
             if room.course_grid is not None and room.meta_grid is not None:
                 ca, cb = room.course_grid[r][c]
                 ma, mb = room.meta_grid[r][c]
-                if (
-                    ca
-                    and cb
-                    and ca == cb
-                    and ma is not None
-                    and mb is not None
-                    and ma.joining_year == mb.joining_year
-                    and ma.branch_code == mb.branch_code
-                ):
+                kind = _classify_bench_highlight(ca, cb, ma, mb)
+                if kind == "worst":
                     worst_case_found = True
                     cell_a.fill = _FILL_WORST_CASE
                     cell_b.fill = _FILL_WORST_CASE
                     cell_a.font = _FONT_WORST_CASE
                     cell_b.font = _FONT_WORST_CASE
+                elif kind == "same_course":
+                    same_course_bench_found = True
+                    cell_a.fill = _FILL_SAME_COURSE
+                    cell_b.fill = _FILL_SAME_COURSE
+                    cell_a.font = _FONT_SAME_COURSE
+                    cell_b.font = _FONT_SAME_COURSE
 
     if worst_case_found:
         _merge_box(
@@ -303,11 +338,24 @@ def _render_window_facing(ws: Worksheet, room: RoomAllocation, ctx: SheetContext
             grid_left,
             3,
             grid_right,
-            "WARNING: Worst-case pairing used (same year + same branch + same course)",
+            "WARNING: Dark red = worst-case (same year + same branch + same course). "
+            "Light red = same course only.",
             bold=True,
         )
         ws.cell(row=3, column=grid_left).fill = _FILL_WORST_CASE
         ws.cell(row=3, column=grid_left).font = _FONT_WORST_CASE
+    elif same_course_bench_found:
+        _merge_box(
+            ws,
+            3,
+            grid_left,
+            3,
+            grid_right,
+            "NOTE: Light red = same course code on both seats (not worst-case).",
+            bold=True,
+        )
+        ws.cell(row=3, column=grid_left).fill = _FILL_SAME_COURSE
+        ws.cell(row=3, column=grid_left).font = _FONT_SAME_COURSE
 
 
 def render_room_sheet(ws: Worksheet, room: RoomAllocation, *, date: str, slot: Literal["FN", "AN"]) -> None:
@@ -333,6 +381,19 @@ def render_room_sheet(ws: Worksheet, room: RoomAllocation, *, date: str, slot: L
         _render_window_facing(ws, room, ctx)
 
 
+def _excel_room_sort_key(room_number: str) -> int:
+    digits = "".join(ch for ch in str(room_number) if ch.isdigit())
+    return int(digits) if digits else 0
+
+
+def _room_has_assigned_seat(room: RoomAllocation) -> bool:
+    for row in room.grid:
+        for a, b in row:
+            if a or b:
+                return True
+    return False
+
+
 def build_workbook_for_date_slot(
     *,
     date: str,
@@ -344,7 +405,11 @@ def build_workbook_for_date_slot(
     default = wb.active
     wb.remove(default)
 
-    for room in rooms:
+    # Physical fill order (first room opened → last). Matches rotated campus allocation
+    # so the first tab is not always the lowest room number (e.g. C303/C304).
+    room_list: List[RoomAllocation] = [r for r in rooms if _room_has_assigned_seat(r)]
+
+    for room in room_list:
         ws = wb.create_sheet(title=room.room_number)
         render_room_sheet(ws, room, date=date, slot=slot)
 
