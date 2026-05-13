@@ -22,7 +22,9 @@ OUTPUT_DIR = ROOT_DIR / "output"
 EXCEL_MIME = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
 
 from grouping import build_slot_data
-from allocator import AllocationError, allocate_date_slot
+import secrets
+
+from allocator import AllocationError, GenerationHistory, allocate_date_slot_best_of_k, extract_seat_assignments
 from ingestion import (
     DataIngestionError,
     ingest_and_group,
@@ -405,6 +407,9 @@ async def generate_seating_plans(
         unseated_rows: list[str] = ["date,slot,roll_number"]
         generated_files: list[str] = []
 
+        generation_rng = random.Random(secrets.randbits(64))
+        history = GenerationHistory()
+
         for date in sorted(roster_by_date_slot.keys()):
             for slot in ["FN", "AN"]:
                 if slot not in roster_by_date_slot[date]:
@@ -417,14 +422,17 @@ async def generate_seating_plans(
                 unique_courses = {course for _, course in roster}
                 allow_relaxed = len(unique_courses) <= 1
 
-                allocation = allocate_date_slot(
+                allocation, _score = allocate_date_slot_best_of_k(
                     date=date,
                     slot=slot,  # type: ignore[arg-type]
                     students=roster,
                     rooms=rooms_dict,
                     allow_same_course_everywhere=allow_relaxed,
-                    rng=random.Random(),
+                    history=history,
+                    k=40,
+                    rng=generation_rng,
                 )
+                history.record(extract_seat_assignments(allocation))
 
                 wb = build_workbook_for_date_slot(date=date, slot=slot, rooms=allocation.rooms)  # type: ignore[arg-type]
                 xlsx_bytes = io.BytesIO()
