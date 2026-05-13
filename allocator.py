@@ -195,17 +195,18 @@ def _lexicographic_pick_key(s: AllocationScore) -> Tuple[int, ...]:
     Waterfall selection among K candidates (lower tuple is better):
 
     1) worst_case_pairs — cannot trade away for anything else
-    2) repeat_mate, repeat_seat, repeat_room — cross-slot comfort
-    3) red_not_last — cluster reds toward last sheet
-    4) same_course_pairs, single_seat_benches — within-slot quality
-    5) total — weighted aggregate tie-breaker
+    2) repeat_seat — exact same bench later (highest Check-2 priority)
+    3) repeat_mate, repeat_room — other cross-slot comfort
+    4) red_not_last — cluster reds toward last sheet
+    5) same_course_pairs, single_seat_benches — within-slot quality
+    6) total — weighted aggregate tie-breaker
 
     Random choice only when two candidates match this entire tuple (diversity / Check 1).
     """
     return (
         s.worst_case_pairs,
-        s.repeat_mate,
         s.repeat_seat,
+        s.repeat_mate,
         s.repeat_room,
         s.red_not_last,
         s.same_course_pairs,
@@ -228,7 +229,7 @@ def allocate_date_slot_best_of_k(
 ) -> tuple[DateSlotAllocation, AllocationScore]:
     """
     Generate K randomized candidates and pick one by a fixed priority order:
-    lowest worst-case count first, then mate/seat/room repeats, then layout metrics.
+    lowest worst-case count first, then exact seat repeats, then mate/room repeats, then layout metrics.
     Among allocations tied on that full ordering, choose uniformly at random.
     """
     if k <= 1 or rng is None:
