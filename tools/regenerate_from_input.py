@@ -64,14 +64,20 @@ def main() -> None:
         "date,slot,physical_start_room,physical_end_room,xlsx_filename\n",
     ]
 
+    allocation_checks_csv: list[str] = [
+        "date,slot,worst_case,repeat_seat,repeat_mate,repeat_room,same_course\n",
+    ]
 
     regen_seed = secrets.randbits(64)
     generation_rng = random.Random(regen_seed)
     history = GenerationHistory()
 
     print(f"regenerate RNG seed: {regen_seed}")
-    print(f"{'date':<12} {'slot':<4} {'worst_reds':>10} {'same_course':>11}")
-    print("-" * 42)
+    print(
+        f"{'date':<12} {'slot':<4} {'worst_case':>10} {'repeat_seat':>11} "
+        f"{'repeat_mate':>11} {'repeat_room':>11} {'same_course':>11}"
+    )
+    print("-" * 78)
 
     for date in sorted(roster_by_date_slot.keys()):
         for slot in ["FN", "AN"]:
@@ -97,7 +103,12 @@ def main() -> None:
             )
             safe_date = date.replace("/", "-").replace("\\", "-").replace(":", "-")
             print(
-                f"{safe_date:<12} {slot:<4} {score.worst_case_pairs:>10} {score.same_course_pairs:>11}"
+                f"{safe_date:<12} {slot:<4} {score.worst_case_pairs:>10} {score.repeat_seat:>11} "
+                f"{score.repeat_mate:>11} {score.repeat_room:>11} {score.same_course_pairs:>11}"
+            )
+            allocation_checks_csv.append(
+                f"{safe_date},{slot},{score.worst_case_pairs},{score.repeat_seat},"
+                f"{score.repeat_mate},{score.repeat_room},{score.same_course_pairs}\n"
             )
             history.record(extract_seat_assignments(allocation))
 
@@ -106,7 +117,6 @@ def main() -> None:
             wb.save(xlsx_bytes)
             xlsx_bytes.seek(0)
 
-            safe_date = date.replace("/", "-").replace("\\", "-").replace(":", "-")
             filename = f"{safe_date}_{slot}.xlsx"
             final_path = safe_write_bytes(out_dir / filename, xlsx_bytes.read())
             generated_files.append(final_path.name)
@@ -126,7 +136,10 @@ def main() -> None:
 
     safe_write_text(out_dir / "unseated.csv", "\n".join(unseated_rows) + "\n")
     safe_write_text(out_dir / "physical_room_order.csv", "".join(physical_order_rows))
+    safe_write_text(out_dir / "allocation_checks_report.csv", "".join(allocation_checks_csv))
 
+    print("-" * 78)
+    print(f"wrote {out_dir / 'allocation_checks_report.csv'}")
     print(f"generated {len(generated_files)} excel files")
     for name in sorted(generated_files):
         print(name)
