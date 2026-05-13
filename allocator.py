@@ -3,7 +3,8 @@ from __future__ import annotations
 import random
 import re
 from dataclasses import dataclass, field
-from collections import deque
+from collections import deque, defaultdict
+from itertools import permutations
 from typing import Dict, Iterable, List, Literal, Optional, Sequence, Tuple, Set
 
 
@@ -73,6 +74,62 @@ class GenerationHistory:
                 self.mates_seen.setdefault(roll, set()).add(a.mate_roll)
 
 
+def _count_worst_benches(
+    benches: Sequence[Tuple[Optional[str], Optional[str]]],
+    roll_to_course: Dict[str, str],
+    roll_to_meta: Dict[str, RollMeta],
+) -> int:
+    return sum(
+        1
+        for bb in benches
+        if _is_worst_case_bench(bb, roll_to_course, roll_to_meta)
+    )
+
+
+def _minimize_worst_benches_by_cross_b_swaps(
+    benches: List[Tuple[Optional[str], Optional[str]]],
+    *,
+    roll_to_course: Dict[str, str],
+    roll_to_meta: Dict[str, RollMeta],
+) -> List[Tuple[Optional[str], Optional[str]]]:
+    """
+    Greedy reduction of Excel-red benches by swapping seat **B** between two full benches.
+    Seat **A** on each bench is unchanged (same anchor list / cohort leadership as pairing).
+    Stops when no pairwise B-swap lowers worst-case count.
+    """
+    out = list(benches)
+    n = len(out)
+    if n < 2:
+        return out
+    while True:
+        best_delta = 0
+        best: Optional[Tuple[int, int, Tuple[Optional[str], Optional[str]], Tuple[Optional[str], Optional[str]]]] = None
+        for i in range(n):
+            ai, bi = out[i]
+            if not ai or not bi:
+                continue
+            for j in range(i + 1, n):
+                aj, bj = out[j]
+                if not aj or not bj:
+                    continue
+                old_w = int(
+                    _is_worst_case_bench(out[i], roll_to_course, roll_to_meta)
+                ) + int(_is_worst_case_bench(out[j], roll_to_course, roll_to_meta))
+                ni, nj = (ai, bj), (aj, bi)
+                new_w = int(_is_worst_case_bench(ni, roll_to_course, roll_to_meta)) + int(
+                    _is_worst_case_bench(nj, roll_to_course, roll_to_meta)
+                )
+                delta = old_w - new_w
+                if delta > best_delta:
+                    best_delta = delta
+                    best = (i, j, ni, nj)
+        if best_delta <= 0 or best is None:
+            break
+        i, j, ni, nj = best
+        out[i], out[j] = ni, nj
+    return out
+
+
 def _is_worst_case_bench(
     bench: Tuple[Optional[str], Optional[str]],
     roll_to_course: Dict[str, str],
@@ -91,6 +148,140 @@ def _is_worst_case_bench(
     return ma.joining_year == mb.joining_year and ma.branch_code == mb.branch_code
 
 
+# Seat-A branch fill order within the same joining year: finish BDS before BCS, etc.
+# (alphabetical would put cs before ds and splices 24BCS090 before 24BDS057 in the stream.)
+_ANCHOR_BRANCH_FILL_ORDER: Dict[str, int] = {
+    "ds": 0,
+    "cs": 1,
+    "da": 2,
+    "ec": 3,
+}
+
+# Order of seat-A **phase blocks** within the same joining year when building / scoring
+# permutations. Puts **cs (BCS)** before **ds (BDS)** so the global bench stream exhausts
+# one branch’s serial run before the next year-24 branch starts (avoids 24BCS011 then
+# 24BDS073 while lower 24BCS serials are still pending from sort-by-mate keys).
+_YEAR_BRANCH_BLOCK_ORDER: Dict[str, int] = {
+    "cs": 0,
+    "ec": 1,
+    "da": 2,
+    "ds": 3,
+}
+
+
+def _year_branch_block_rank(branch: str) -> int:
+    return _YEAR_BRANCH_BLOCK_ORDER.get(branch.lower(), 50)
+
+
+def _perm_respects_year_branch_block_order(perm: Tuple[Tuple[int, str], ...]) -> bool:
+    """True if, for each joining year, phase blocks follow _YEAR_BRANCH_BLOCK_ORDER."""
+    last_rank: Dict[int, int] = {}
+    for yy, br in perm:
+        r = _year_branch_block_rank(br)
+        pr = last_rank.get(yy, -1)
+        if r < pr:
+            return False
+        last_rank[yy] = r
+    return True
+
+
+def _bench_phase_id(
+    bench: Tuple[Optional[str], Optional[str]],
+    roll_to_meta: Dict[str, RollMeta],
+) -> Tuple[int, str]:
+    """Column-phase identity: seat A's joining year + branch (lower-cased)."""
+    a, _ = bench
+    if not a or a not in roll_to_meta:
+        return (0, "")
+    m = roll_to_meta[a]
+    return (m.joining_year, m.branch_code.lower())
+
+
+def _bench_phase_counts(
+    benches: Sequence[Tuple[Optional[str], Optional[str]]],
+    roll_to_meta: Dict[str, RollMeta],
+) -> Dict[Tuple[int, str], int]:
+    """How many benches carry each seat-A phase id (for size-first ordering heuristics)."""
+    c: Dict[Tuple[int, str], int] = defaultdict(int)
+    for b in benches:
+        c[_bench_phase_id(b, roll_to_meta)] += 1
+    return c
+
+
+def _placement_stream_key(
+    bb: Tuple[Optional[str], Optional[str]],
+    roll_to_course: Dict[str, str],
+    roll_to_meta: Dict[str, RollMeta],
+    first_pos: Dict[Tuple[Optional[str], Optional[str]], int],
+) -> Tuple[int, int, int, int, str, int, int, int, int]:
+    """Stable ordering inside a phase bucket (same as _reorder_benches_for_placement)."""
+    a, b = bb
+    if not a or a not in roll_to_meta:
+        return (10**6,) * 9
+    ma = roll_to_meta[a]
+    br_a = ma.branch_code.lower()
+    pri_a = _ANCHOR_BRANCH_FILL_ORDER.get(br_a, 15)
+    mb = roll_to_meta[b] if b and b in roll_to_meta else None
+    big = 10**9
+    if mb:
+        yy_b = mb.joining_year
+        br_b = mb.branch_code.lower()
+        sb = mb.serial
+    else:
+        yy_b, br_b, sb = 9999, "\xff", big
+    single = 0 if (a and b) else 1
+    worst = 1 if _is_worst_case_bench(bb, roll_to_course, roll_to_meta) else 0
+    return (
+        -ma.joining_year,
+        pri_a,
+        ma.serial,
+        yy_b,
+        br_b,
+        sb,
+        single,
+        worst,
+        first_pos.get(bb, 0),
+    )
+
+
+def _bench_primary_cohort_key(
+    bench: Tuple[Optional[str], Optional[str]],
+    roll_to_meta: Dict[str, RollMeta],
+) -> Tuple[int, str]:
+    """
+    Cohort for placement grouping: joining year + branch of the bench lead (seat A),
+    else seat B — matches how pairing emits benches (A is the anchor student).
+    Example: benches led by 24bcs* belong to cohort (24, \"cs\") until that block is
+    exhausted, then (24, \"ds\"), then (23, \"ec\"), etc. (see cohort policy below).
+    """
+    a, b = bench
+    roll = a or b
+    if not roll:
+        return (0, "")
+    m = roll_to_meta[roll]
+    return (m.joining_year, m.branch_code)
+
+
+def _cohort_policy_rank(cohort: Tuple[int, str]) -> Tuple[int, str]:
+    """Later joining year first, then branch alphabetically (24bcs before 24bds, then 23…)."""
+    if cohort == (0, ""):
+        return (1, "")  # empty cohort last
+    yy, br = cohort
+    return (-yy, br.lower())
+
+
+def _bench_serial_sort_key(
+    bench: Tuple[Optional[str], Optional[str]],
+    roll_to_meta: Dict[str, RollMeta],
+) -> Tuple[int, int]:
+    """Within a cohort block, approximate roll serial flow (A then B)."""
+    a, b = bench
+    big = 10**9
+    sa = roll_to_meta[a].serial if a and a in roll_to_meta else big
+    sb = roll_to_meta[b].serial if b and b in roll_to_meta else big
+    return (sa, sb)
+
+
 def _reorder_benches_for_placement(
     benches: List[Tuple[Optional[str], Optional[str]]],
     *,
@@ -99,44 +290,26 @@ def _reorder_benches_for_placement(
     rng: Optional[random.Random],
 ) -> List[Tuple[Optional[str], Optional[str]]]:
     """
-    Order benches for sequential room fill (C202 first): non-worst-case pairs first,
-    same-course same-year same-branch pairs last so reds cluster in later rooms.
-    Tie-break with rng when present. Room repeat across days is not optimized here
-    (selection + repeat_seat penalty handle that).
+    One stable sort for the bench stream before phase-permutation and room fill.
+
+    - **Seat A (left in grid):** newer joining year first (``-year``), then branch
+      order ``ds → cs → da → ec``, then **A serial**.
+    - **Seat B:** mate year, branch, serial; half-benches and worst-case last.
+
+    ``rng`` is unused; kept for call-site compatibility.
     """
+    _ = rng
     if len(benches) <= 1:
         return list(benches)
 
-    enriched: List[Tuple[int, float, int, Tuple[Optional[str], Optional[str]]]] = []
+    first_pos: Dict[Tuple[Optional[str], Optional[str]], int] = {}
     for i, bench in enumerate(benches):
-        w = 1 if _is_worst_case_bench(bench, roll_to_course, roll_to_meta) else 0
-        tie = rng.random() if rng is not None else 0.0
-        enriched.append((w, tie, i, bench))
-    enriched.sort(key=lambda t: (t[0], t[1], t[2]))
-    return [t[3] for t in enriched]
+        first_pos.setdefault(bench, i)
 
-
-def _first_worst_bench_index(
-    benches: Sequence[Tuple[Optional[str], Optional[str]]],
-    roll_to_course: Dict[str, str],
-    roll_to_meta: Dict[str, RollMeta],
-) -> int:
-    for i, bench in enumerate(benches):
-        if _is_worst_case_bench(bench, roll_to_course, roll_to_meta):
-            return i
-    return len(benches)
-
-
-def _history_has_records(history: Optional[GenerationHistory]) -> bool:
-    if history is None:
-        return False
-    if history.rooms_seen:
-        return True
-    if history.seats_seen:
-        return True
-    if history.mates_seen:
-        return True
-    return False
+    return sorted(
+        benches,
+        key=lambda bb: _placement_stream_key(bb, roll_to_course, roll_to_meta, first_pos),
+    )
 
 
 def extract_seat_assignments(allocation: DateSlotAllocation) -> Dict[str, SeatAssignment]:
@@ -196,19 +369,23 @@ def _lexicographic_pick_key(s: AllocationScore) -> Tuple[int, ...]:
 
     1) worst_case_pairs — cannot trade away for anything else
     2) repeat_seat — exact same bench later (highest Check-2 priority)
-    3) repeat_mate, repeat_room — other cross-slot comfort
-    4) red_not_last — cluster reds toward last sheet
-    5) same_course_pairs, single_seat_benches — within-slot quality
-    6) total — weighted aggregate tie-breaker
+    3) repeat_mate — repeat bench buddy
+    4) red_not_last — keep reds on last allocated room when possible (may trade vs repeat_room)
+    5) repeat_room — same room again later
+    6) same_course_pairs, single_seat_benches — within-slot quality
+    7) total — weighted aggregate tie-breaker
 
     Random choice only when two candidates match this entire tuple (diversity / Check 1).
+
+    Note: red_not_last can still be >0 for every candidate if capacity forces reds into
+    earlier rooms; then no layout achieves “zero leak” for that slot.
     """
     return (
         s.worst_case_pairs,
         s.repeat_seat,
         s.repeat_mate,
-        s.repeat_room,
         s.red_not_last,
+        s.repeat_room,
         s.same_course_pairs,
         s.single_seat_benches,
         s.total,
@@ -231,6 +408,10 @@ def allocate_date_slot_best_of_k(
     Generate K randomized candidates and pick one by a fixed priority order:
     lowest worst-case count first, then exact seat repeats, then mate/room repeats, then layout metrics.
     Among allocations tied on that full ordering, choose uniformly at random.
+
+    Each candidate uses an **independent** derived RNG, so pairing rotations / tie shuffles
+    and room-order rotation all differ—this explores **better global pairings** without any
+    post-hoc reshuffle of the bench list (sequence / cohort flow stay pairing-native).
     """
     if k <= 1 or rng is None:
         alloc = allocate_date_slot(
@@ -406,6 +587,28 @@ def _pick_first_available(
     return None
 
 
+def rough_min_same_cohort_worst_benches_lower_bound(
+    n_by_joining_year_branch: Dict[Tuple[int, str], int],
+) -> int:
+    """
+    For a **single shared course** slot, a coarse lower bound on benches where **both**
+    seats must come from the same ``(joining_year, branch_code)`` bucket (often
+    worst-case if course matches). Uses only counts, not full pairing.
+
+    If the largest bucket has ``n`` and total is ``N``, at least ``2n - N`` students
+    from that bucket cannot be matched to distinct outsiders; they consume at least
+    ``(2n - N) // 2`` full benches of two bucket members (one may remain as a half-bench).
+    """
+    if not n_by_joining_year_branch:
+        return 0
+    n_max = max(n_by_joining_year_branch.values())
+    n_total = sum(n_by_joining_year_branch.values())
+    excess = 2 * n_max - n_total
+    if excess <= 0:
+        return 0
+    return excess // 2
+
+
 def pair_students_for_benches(
     students: Sequence[StudentExam],
     *,
@@ -421,7 +624,17 @@ def pair_students_for_benches(
       1) different joining year
       2) same year, different branch
       3) same year + same branch, different course
-      4) last resort only: same course (allowed only if no alternative exists)
+      4) last resort: same course, but **other** ``(joining_year, branch_code)`` queues are
+         exhausted before taking seat B from the anchor’s own cohort (avoids ``24BCS130|24BCS131``
+         while ``24BEC*`` / ``24BDS*`` still remain).
+
+    When ``rng`` is set, each cohort deque is cyclically rotated once at the start so serial
+    ``…001`` is not always the first head for that group (any year/branch, e.g. future ``25BCS``).
+    With ``rng is None``, queues stay in sorted order for tests.
+
+    Among tied choices for the next seat-A cohort, prefer a queue head that can still
+    use (1)–(3) so forced same-group same-course benches move toward the tail of the bench
+    stream (no post-hoc reordering of the master sequence).
     """
     if not students:
         return [], []
@@ -432,7 +645,7 @@ def pair_students_for_benches(
     #   1) different joining year
     #   2) same year, different branch
     #   3) same year, same branch, different course
-    #   4) worst case: same year, same branch, same course (only if nothing else exists)
+    #   4) last resort: same course — first from **other** cohorts only, then anchor cohort
     #
     # Note: we still preserve within-group roll order by using per-(year,branch) queues.
     ordered = sorted(students, key=_stable_student_key)
@@ -442,16 +655,26 @@ def pair_students_for_benches(
     for s in ordered:
         group_queues.setdefault((s.meta.joining_year, s.meta.branch_code), deque()).append(s)
 
-    # Note: we intentionally do NOT randomize per-group starting offsets here.
-    # Keeping deterministic per-(year,branch) queues makes the output match
-    # the reference schedules (stable stream merge; worst-case tends to cluster
-    # toward the end rather than appearing in the middle).
+    if rng is not None:
+        for q in group_queues.values():
+            if len(q) > 1:
+                rot = rng.randrange(len(q))
+                for _ in range(rot):
+                    q.append(q.popleft())
 
-    # Branch ordering for "finish a branch then next" visual continuity.
-    # Smaller rank = earlier preference.
-    branch_rank: Dict[str, int] = {"cs": 0, "ds": 1, "ec": 2}
-    def _branch_rank(b: str) -> int:
-        return branch_rank.get(str(b).lower(), 99)
+    def _branch_priority_map(key_list: List[tuple[int, str]]) -> Dict[str, int]:
+        """
+        Dynamic branch order: larger remaining cohorts first (any of cs/ds/ec/…),
+        then alphabetical tie-break. Lets the dominant branch for this exam
+        (e.g. EC-heavy vs CS-heavy) lead instead of a fixed cs→ds→ec rule.
+        """
+        if not key_list:
+            return {}
+        tot: Dict[str, int] = defaultdict(int)
+        for k in key_list:
+            tot[k[1]] += key_size(k)
+        branches = sorted({k[1] for k in key_list}, key=lambda b: (-tot[b], str(b).lower()))
+        return {b: i for i, b in enumerate(branches)}
 
     def total_remaining() -> int:
         return sum(len(q) for q in group_queues.values())
@@ -463,29 +686,67 @@ def pair_students_for_benches(
         return len(group_queues.get(k, deque()))
 
     active_a_key: Optional[tuple[int, str]] = None
-    def pick_next_a() -> StudentExam:
-        """
-        Pick A in a way that finishes one (year,branch) completely before moving
-        to another. This preserves continuous roll sequences per branch.
-        """
-        nonlocal active_a_key
-        if active_a_key is None or not group_queues.get(active_a_key):
-            keys = non_empty_keys()
-            # Choose next group deterministically: senior year first, then preferred branches,
-            # then largest group (stable-ish), then branch code.
-            ranked = sorted(
-                keys,
-                key=lambda kk: (kk[0], _branch_rank(kk[1]), -key_size(kk), kk[1]),
-            )
-            if rng is None:
-                active_a_key = ranked[0]
+
+    def peek_take_from_keys(
+        keys: List[tuple[int, str]],
+        *,
+        anchor: StudentExam,
+        avoid_course: Optional[str],
+        allow_same_course: bool,
+    ) -> bool:
+        """Whether ``take_from_keys`` would take someone (deterministic; no RNG, no pop)."""
+        anchor_ds24 = (
+            anchor.meta.joining_year == 24 and anchor.meta.branch_code.lower() == "ds"
+        )
+
+        def front_metrics(k: tuple[int, str]) -> Tuple[int, int, int, Tuple[int, int, str], int]:
+            q = group_queues.get(k)
+            if not q:
+                return (99, 99, 99, (99, 99, ""), 0)
+            sk = (anchor.meta.joining_year, anchor.meta.branch_code)
+            if k == sk and q[0].roll == anchor.roll:
+                if len(q) < 2:
+                    return (99, 99, 99, (99, 99, ""), 0)
+                front = q[1]
             else:
-                # Controlled randomness: choose among the top few ranked groups.
-                # This keeps the preference ordering intact while avoiding the same
-                # exact stream alignment across runs.
-                top_n = min(6, len(ranked))
-                active_a_key = ranked[rng.randrange(top_n)]
-        return group_queues[active_a_key].popleft()
+                front = q[0]
+            worst = 1 if _is_worst_case_adjacent_students(anchor, front) else 0
+            rep_mate = 0
+            if history is not None:
+                prev = history.mates_seen.get(anchor.roll)
+                if prev and front.roll in prev:
+                    rep_mate = 1
+            same_course = 1 if (avoid_course is not None and front.course_code == avoid_course) else 0
+            yy, br = k[0], str(k[1]).lower()
+            if anchor_ds24 and yy == 23:
+                mate_order = {"ec": 0, "cs": 1, "ds": 2}.get(br, 9)
+                cohort_pri = (-yy, mate_order, br)
+            else:
+                cr = _cohort_policy_rank((k[0], k[1]))
+                cohort_pri = (cr[0], 0, cr[1])
+            # Prefer **smaller** remaining same-year other-branch queues first so scarce
+            # mates (e.g. 24BDS) pair to 24BCS before huge 24BEC blocks absorb every anchor;
+            # ``-key_size`` would always open the largest branch first and could skip BDS.
+            pool_tie = key_size(k)
+            return (worst, rep_mate, same_course, cohort_pri, pool_tie)
+
+        keys_sorted = sorted(keys, key=front_metrics)
+        for k in keys_sorted:
+            q = group_queues.get(k)
+            if not q:
+                continue
+            sk = (anchor.meta.joining_year, anchor.meta.branch_code)
+            if k == sk and q[0].roll == anchor.roll:
+                if len(q) < 2:
+                    continue
+                front = q[1]
+            else:
+                front = q[0]
+            if allow_same_course:
+                return True
+            if avoid_course is None or front.course_code != avoid_course:
+                return True
+        return False
 
     def take_from_keys(
         keys: List[tuple[int, str]],
@@ -494,10 +755,14 @@ def pair_students_for_benches(
         avoid_course: Optional[str],
         allow_same_course: bool,
     ) -> Optional[StudentExam]:
-        def front_metrics(k: tuple[int, str]) -> Tuple[int, int, int, int]:
+        anchor_ds24 = (
+            anchor.meta.joining_year == 24 and anchor.meta.branch_code.lower() == "ds"
+        )
+
+        def front_metrics(k: tuple[int, str]) -> Tuple[int, int, int, Tuple[int, int, str], int]:
             q = group_queues.get(k)
             if not q:
-                return (99, 99, 99, 0)
+                return (99, 99, 99, (99, 99, ""), 0)
             front = q[0]
             worst = 1 if _is_worst_case_adjacent_students(anchor, front) else 0
             rep_mate = 0
@@ -506,13 +771,20 @@ def pair_students_for_benches(
                 if prev and front.roll in prev:
                     rep_mate = 1
             same_course = 1 if (avoid_course is not None and front.course_code == avoid_course) else 0
-            neg_size = -key_size(k)
-            return (worst, rep_mate, same_course, neg_size)
+            # For 24BDS-led benches, prefer 23BEC (ec) then 23BCS (cs) as year-diff mates so
+            # the right column reads one cohort block before the next (global cs-vs-ec sort
+            # would pick cs first). Other anchors keep the generic cohort rank.
+            yy, br = k[0], str(k[1]).lower()
+            if anchor_ds24 and yy == 23:
+                mate_order = {"ec": 0, "cs": 1, "ds": 2}.get(br, 9)
+                cohort_pri = (-yy, mate_order, br)
+            else:
+                cr = _cohort_policy_rank((k[0], k[1]))
+                cohort_pri = (cr[0], 0, cr[1])
+            pool_tie = key_size(k)
+            return (worst, rep_mate, same_course, cohort_pri, pool_tie)
 
-        def base_geo(k: tuple[int, str]) -> Tuple[int, int, int, str]:
-            return (k[0], _branch_rank(k[1]), -key_size(k), k[1])
-
-        keys_sorted = sorted(keys, key=lambda kk: (front_metrics(kk), base_geo(kk)))
+        keys_sorted = sorted(keys, key=front_metrics)
         if rng is not None and keys_sorted:
             # Wider search among queue heads → more chances to avoid worst-case pairs.
             top_n = min(8, len(keys_sorted))
@@ -536,6 +808,87 @@ def pair_students_for_benches(
             if avoid_course is None or front.course_code != avoid_course:
                 return q.popleft()
         return None
+
+    def anchor_has_non_worst_partner(a: StudentExam) -> bool:
+        """True if priorities 1–3 can still seat this anchor (not forced into same-group same-course)."""
+        keys_year_diff = [k for k in non_empty_keys() if k[0] != a.meta.joining_year]
+        if peek_take_from_keys(
+            keys_year_diff,
+            anchor=a,
+            avoid_course=None if allow_same_course_everywhere else a.course_code,
+            allow_same_course=allow_same_course_everywhere,
+        ):
+            return True
+        if peek_take_from_keys(keys_year_diff, anchor=a, avoid_course=None, allow_same_course=False):
+            return True
+        keys_branch_diff = [
+            k
+            for k in non_empty_keys()
+            if k[0] == a.meta.joining_year and k[1] != a.meta.branch_code
+        ]
+        if peek_take_from_keys(
+            keys_branch_diff,
+            anchor=a,
+            avoid_course=None if allow_same_course_everywhere else a.course_code,
+            allow_same_course=allow_same_course_everywhere,
+        ):
+            return True
+        if peek_take_from_keys(keys_branch_diff, anchor=a, avoid_course=None, allow_same_course=False):
+            return True
+        same_group_key = (a.meta.joining_year, a.meta.branch_code)
+        return peek_take_from_keys(
+            [same_group_key],
+            anchor=a,
+            avoid_course=None if allow_same_course_everywhere else a.course_code,
+            allow_same_course=allow_same_course_everywhere,
+        )
+
+    def pick_next_a() -> StudentExam:
+        """
+        Pick A in a way that finishes one (year,branch) completely before moving
+        to another. This preserves continuous roll sequences per branch.
+
+        When both ``(24, \"ds\")`` and ``(23, \"cs\")`` queues are non-empty (24BDS* and
+        23BCS* students), seat A is always taken from **24BDS** first until that queue
+        empties. Otherwise the default size-based sort opens a long ``(23BCS, 24BCS)``
+        block first, consumes every 23BCS as seat A, and later 24BDS rows can only pair
+        with same-year ``24BCS`` on seat B — which breaks vertical cohort blocks on the
+        sheet under DS-led columns.
+        """
+        nonlocal active_a_key
+        if active_a_key is None or not group_queues.get(active_a_key):
+            keys = non_empty_keys()
+            br_rank = _branch_priority_map(keys)
+            # When both 24BDS and 23BCS cohorts are still open, always take seat A from
+            # 24BDS first until that queue empties. Otherwise the default branch-size sort
+            # leads with the huge (23BCS, 24BCS) block, every 23BCS is consumed as seat A,
+            # and later 24BDS rows can only pair with same-year 24BCS — splices CS under a
+            # partly filled 23BEC column on the sheet.
+            ds_key = (24, "ds")
+            bcs23_key = (23, "cs")  # 23BCS* rolls (branch_code is "cs", not "bcs")
+            if (
+                ds_key in group_queues
+                and group_queues[ds_key]
+                and bcs23_key in group_queues
+                and group_queues[bcs23_key]
+            ):
+                active_a_key = ds_key
+            else:
+                ranked = sorted(
+                    keys,
+                    key=lambda kk: (br_rank[kk[1]], kk[0], -key_size(kk), kk[1]),
+                )
+                r0 = br_rank[ranked[0][1]]
+                tier = [k for k in ranked if br_rank[k[1]] == r0]
+                tier_good = [k for k in tier if anchor_has_non_worst_partner(group_queues[k][0])]
+                tier_bad = [k for k in tier if k not in tier_good]
+                pref = tier_good + tier_bad
+                if rng is None:
+                    active_a_key = pref[0]
+                else:
+                    top_n = min(3, len(pref))
+                    active_a_key = pref[rng.randrange(top_n)]
+        return group_queues[active_a_key].popleft()
 
     benches_out: List[Tuple[Optional[str], Optional[str]]] = []
 
@@ -588,14 +941,39 @@ def pair_students_for_benches(
                 allow_same_course=allow_same_course_everywhere,
             )
 
-        # Priority 4 (worst): any remaining student, even same course
+        # Priority 4 (worst): same-course allowed, but other cohorts before anchor cohort
         if b is None:
-            # Only allow same-course adjacency here (or globally relaxed mode).
-            # First try to avoid same-course if the policy requires it, then fall back.
             allow_same = bool(allow_same_course_everywhere or allow_same_course_if_forced)
-            b = take_from_keys(non_empty_keys(), anchor=a, avoid_course=a.course_code, allow_same_course=allow_same)
+            sk = (a.meta.joining_year, a.meta.branch_code)
+            other_keys = [k for k in non_empty_keys() if k != sk]
+            if other_keys:
+                b = take_from_keys(
+                    other_keys,
+                    anchor=a,
+                    avoid_course=a.course_code,
+                    allow_same_course=allow_same,
+                )
+                if b is None:
+                    b = take_from_keys(
+                        other_keys,
+                        anchor=a,
+                        avoid_course=None,
+                        allow_same_course=True,
+                    )
             if b is None:
-                b = take_from_keys(non_empty_keys(), anchor=a, avoid_course=None, allow_same_course=True)
+                b = take_from_keys(
+                    non_empty_keys(),
+                    anchor=a,
+                    avoid_course=a.course_code,
+                    allow_same_course=allow_same,
+                )
+                if b is None:
+                    b = take_from_keys(
+                        non_empty_keys(),
+                        anchor=a,
+                        avoid_course=None,
+                        allow_same_course=True,
+                    )
 
         benches_out.append((a.roll, b.roll if b else None))
 
@@ -609,16 +987,31 @@ def allocate_to_rooms(
     seats_per_bench: int = 2,
     roll_to_course: Optional[Dict[str, str]] = None,
     roll_to_meta: Optional[Dict[str, RollMeta]] = None,
+    rng: Optional[random.Random] = None,
 ) -> Tuple[List[RoomAllocation], List[str]]:
     """
     Streams bench pairs into rooms sequentially, respecting each room's capacity cap.
 
-    If capacity < rows*cols*seats_per_bench, only the first `capacity` seats in fill order are used;
-    remaining seats stay empty.
+    Fill order: **wrapped column-major** from the **top-left** (``r0 = 0``, ``c0 = 0``):
+    COL1 left to right, then wrap to the next column after each full column of rows.
+    If ``capacity`` does not use every seat slot in the grid (``fill_limit < rows*cols*2``),
+    unused cells pack at the **end** of the walk — typically the bottom of the **last**
+    column (e.g. 56 seats in an 8×4×2 room leaves four empty bench rows in COL4).
+
+    ``rng`` is accepted for API compatibility; grid walk does not randomize start position
+    (that would read as right-to-left or scrambled column order on the sheet). Within each logical
+    column (``rows`` consecutive cells), seat **A** and seat **B** (when present) each
+    follow an initial cohort phase (year+branch) with **at most one** controlled
+    transition to a second phase on that side, so one column can show e.g. a long
+    24BCS block on the left while the right column steps through two 23* cohorts
+    without forcing an early column break. A **third** phase on the same side in
+    the same column still yields an empty cell and defers the bench.
+
+    If capacity < rows*cols*seats_per_bench, only the first ``capacity`` seats in fill
+    order are used; remaining seats stay empty.
     """
-    # Place benches as atomic units in room order.
-    # This preserves "flow" within each seat position (A-stream and B-stream)
-    # and avoids visually breaking sequences by alternating A/B seats globally.
+    roll_to_course_d = roll_to_course or {}
+    roll_to_meta_d = roll_to_meta or {}
     bench_idx = 0
     room_allocations: List[RoomAllocation] = []
 
@@ -636,51 +1029,90 @@ def allocate_to_rooms(
             [(None, None) for _ in range(cols)] for _ in range(rows)
         ]
 
-        # Fill in strict column-wise order:
-        # top->bottom within a column (front->back), then left->right across columns.
-        #
-        # This matches the institutional expectation that sequential roll numbers
-        # appear "behind" each other in the same column rather than side-by-side.
-        benches_filled = 0
-        for c in range(cols):
-            for r in range(rows):
-                if benches_filled >= bench_limit:
-                    break
-                a: Optional[str] = None
-                b_val: Optional[str] = None
-                if bench_idx < len(benches):
-                    a, b_val = benches[bench_idx]
+        # Always COL1 → COL2 → … so roll sequence reads left-to-right across the room.
+        r0, c0 = 0, 0
+
+        positions: List[Tuple[int, int]] = []
+        for k in range(bench_limit):
+            c = (c0 + k // rows) % cols
+            r = (r0 + k % rows) % rows
+            positions.append((r, c))
+
+        col_a_phase: Optional[Tuple[int, str]] = None
+        col_a_transition_used = False
+        col_b_phase: Optional[Tuple[int, str]] = None
+        col_b_transition_used = False
+        placed_benches = 0
+
+        for pos_i, (r, c) in enumerate(positions):
+            row_in_col = pos_i % rows
+            if row_in_col == 0:
+                col_a_phase = None
+                col_a_transition_used = False
+                col_b_phase = None
+                col_b_transition_used = False
+
+            if bench_idx < len(benches):
+                a, b_val = benches[bench_idx]
+                pha = _bench_phase_id((a, None), roll_to_meta_d)
+
+                next_a = col_a_phase
+                next_at = col_a_transition_used
+                if next_a is None:
+                    next_a = pha
+                elif pha == next_a:
+                    pass
+                elif not next_at:
+                    next_a = pha
+                    next_at = True
+                else:
+                    grid[r][c] = (None, None)
+                    continue
+
+                next_b = col_b_phase
+                next_bt = col_b_transition_used
+                if b_val:
+                    phb = _bench_phase_id((b_val, None), roll_to_meta_d)
+                    if next_b is None:
+                        next_b = phb
+                    elif phb == next_b:
+                        pass
+                    elif not next_bt:
+                        next_b = phb
+                        next_bt = True
+                    else:
+                        grid[r][c] = (None, None)
+                        continue
+
+                col_a_phase, col_a_transition_used = next_a, next_at
+                col_b_phase, col_b_transition_used = next_b, next_bt
                 bench_idx += 1
-                benches_filled += 1
-
-                # Respect an odd fill_limit (rare because capacities are even, but keep correct).
-                # If we're at the last allowed seat, drop the B seat.
-                if (benches_filled * seats_per_bench) > fill_limit:
+                placed_benches += 1
+                if (placed_benches * seats_per_bench) > fill_limit:
                     b_val = None
-
                 grid[r][c] = (a, b_val)
-            if benches_filled >= bench_limit:
-                break
+            else:
+                grid[r][c] = (None, None)
 
         course_grid: Optional[List[List[Tuple[Optional[str], Optional[str]]]]] = None
         if roll_to_course is not None:
             course_grid = [[(None, None) for _ in range(cols)] for _ in range(rows)]
-            for r in range(rows):
-                for c in range(cols):
-                    ra, rb = grid[r][c]
+            for rr in range(rows):
+                for cc in range(cols):
+                    ra, rb = grid[rr][cc]
                     ca = roll_to_course.get(ra) if ra else None
                     cb = roll_to_course.get(rb) if rb else None
-                    course_grid[r][c] = (ca, cb)
+                    course_grid[rr][cc] = (ca, cb)
 
         meta_grid: Optional[List[List[Tuple[Optional[RollMeta], Optional[RollMeta]]]]] = None
         if roll_to_meta is not None:
             meta_grid = [[(None, None) for _ in range(cols)] for _ in range(rows)]
-            for r in range(rows):
-                for c in range(cols):
-                    ra, rb = grid[r][c]
+            for rr in range(rows):
+                for cc in range(cols):
+                    ra, rb = grid[rr][cc]
                     ma = roll_to_meta.get(ra) if ra else None
                     mb = roll_to_meta.get(rb) if rb else None
-                    meta_grid[r][c] = (ma, mb)
+                    meta_grid[rr][cc] = (ma, mb)
 
         room_allocations.append(
             RoomAllocation(
@@ -694,11 +1126,9 @@ def allocate_to_rooms(
             )
         )
 
-        # Stop early if we've consumed all benches.
         if bench_idx >= len(benches):
             break
 
-    # Any remaining seated candidates beyond room capacity become unseated.
     remaining: List[str] = []
     for i in range(bench_idx, len(benches)):
         a, b = benches[i]
@@ -708,6 +1138,216 @@ def allocate_to_rooms(
             remaining.append(b)
 
     return room_allocations, remaining
+
+
+def _phase_bucket_sort_key(
+    bb: Tuple[Optional[str], Optional[str]],
+    roll_to_course: Dict[str, str],
+    roll_to_meta: Dict[str, RollMeta],
+    first_pos: Dict[Tuple[Optional[str], Optional[str]], int],
+) -> Tuple[int, int, int, Tuple[int, int, int, int, str, int, int, int, int]]:
+    """Primary order: seat A year, branch block rank, A serial — then ``_placement_stream_key``."""
+    a, _b = bb
+    if not a or a not in roll_to_meta:
+        return (10**9, 99, 10**9) + ((10**6,) * 9)
+    ma = roll_to_meta[a]
+    return (
+        ma.joining_year,
+        _year_branch_block_rank(ma.branch_code.lower()),
+        ma.serial,
+        *_placement_stream_key(bb, roll_to_course, roll_to_meta, first_pos),
+    )
+
+
+def _concat_benches_by_phase_perm(
+    benches: List[Tuple[Optional[str], Optional[str]]],
+    phase_order: Tuple[Tuple[int, str], ...],
+    roll_to_course: Dict[str, str],
+    roll_to_meta: Dict[str, RollMeta],
+) -> List[Tuple[Optional[str], Optional[str]]]:
+    first_pos: Dict[Tuple[Optional[str], Optional[str]], int] = {}
+    for i, bench in enumerate(benches):
+        first_pos.setdefault(bench, i)
+    buckets: Dict[Tuple[int, str], List[Tuple[Optional[str], Optional[str]]]] = defaultdict(list)
+    for b in benches:
+        buckets[_bench_phase_id(b, roll_to_meta)].append(b)
+    out: List[Tuple[Optional[str], Optional[str]]] = []
+    for ph in phase_order:
+        blk = buckets.pop(ph, [])
+        blk.sort(
+            key=lambda bb: _phase_bucket_sort_key(bb, roll_to_course, roll_to_meta, first_pos),
+        )
+        out.extend(blk)
+    for ph in sorted(buckets.keys(), key=lambda t: (-t[0], _year_branch_block_rank(t[1]), t[1])):
+        blk = buckets[ph]
+        blk.sort(
+            key=lambda bb: _phase_bucket_sort_key(bb, roll_to_course, roll_to_meta, first_pos),
+        )
+        out.extend(blk)
+    return out
+
+
+def _pick_best_phase_order_stream(
+    benches: List[Tuple[Optional[str], Optional[str]]],
+    *,
+    roll_to_course: Dict[str, str],
+    roll_to_meta: Dict[str, RollMeta],
+    rooms_in_order: Sequence[tuple[str, dict]],
+    date: str,
+    slot: Literal["FN", "AN"],
+    history: Optional[GenerationHistory],
+) -> List[Tuple[Optional[str], Optional[str]]]:
+    """
+    Try all permutations of seat-A phase ids (bounded); pick the bench order that
+    scores best after a dry-run ``allocate_to_rooms`` (deterministic grid start).
+
+    Permutations are evaluated with **largest seat-A phase first** up front so ties
+    favour long contiguous cohort runs; room walk order can still vary via ``rng``
+    in ``allocate_date_slot``.
+    """
+    if len(benches) <= 1:
+        return list(benches)
+    phase_set = {_bench_phase_id(b, roll_to_meta) for b in benches}
+    counts = _bench_phase_counts(benches, roll_to_meta)
+    phases_by_size = sorted(
+        phase_set,
+        key=lambda ph: (-counts.get(ph, 0), -ph[0], _year_branch_block_rank(ph[1])),
+    )
+    if len(phases_by_size) > 8:
+        # Factorial search is impractical; keep a single deterministic phase-major order.
+        return _concat_benches_by_phase_perm(
+            list(benches), tuple(phases_by_size), roll_to_course, roll_to_meta
+        )
+    phases_t = tuple(sorted(phase_set, key=lambda ph: (ph[0], _year_branch_block_rank(ph[1]), ph[1])))
+    size_first_perm = tuple(phases_by_size)
+    perm_list = list(permutations(phases_t))
+    perm_list = [p for p in perm_list if _perm_respects_year_branch_block_order(p)]
+    if not perm_list:
+        perm_list = list(permutations(phases_t))
+    perm_list.sort(key=lambda p: (0 if p == size_first_perm else 1, p))
+    best_stream: List[Tuple[Optional[str], Optional[str]]] = list(benches)
+    best_key: Optional[Tuple[int, ...]] = None
+    for perm in perm_list:
+        stream = _concat_benches_by_phase_perm(list(benches), perm, roll_to_course, roll_to_meta)
+        rooms, rem = allocate_to_rooms(
+            stream,
+            rooms_in_order=rooms_in_order,
+            roll_to_course=roll_to_course,
+            roll_to_meta=roll_to_meta,
+            rng=None,
+        )
+        alloc = DateSlotAllocation(date=str(date), slot=slot, rooms=rooms, unseated=sorted(rem))
+        s = score_allocation(alloc, history=history)
+        k = _lexicographic_pick_key(s)
+        if best_key is None or k < best_key:
+            best_key = k
+            best_stream = stream
+    return best_stream
+
+
+def _partition_benches_into_seat_a_strips(
+    benches: List[Tuple[Optional[str], Optional[str]]],
+    roll_to_meta: Dict[str, RollMeta],
+) -> List[List[Tuple[Optional[str], Optional[str]]]]:
+    """
+    Split into **strips** with **minimal cuts**: a new strip only when seat **A**'s cohort
+    ``(joining_year, branch_code)`` changes (serial gaps inside the same cohort do **not**
+    cut). Missing/unknown seat A ends the current strip and becomes a length-1 strip.
+    This keeps almost the whole same-cohort run as **one** strip unless another cohort
+    appears on seat A (typically **0 or 1** cut per long same-cohort block in practice).
+    """
+    strips: List[List[Tuple[Optional[str], Optional[str]]]] = []
+    cur: List[Tuple[Optional[str], Optional[str]]] = []
+    last_key: Optional[Tuple[int, str]] = None
+
+    for bench in benches:
+        a, _b = bench
+        if not a or a not in roll_to_meta:
+            if cur:
+                strips.append(cur)
+                cur = []
+            last_key = None
+            strips.append([bench])
+            continue
+        ma = roll_to_meta[a]
+        key = (ma.joining_year, ma.branch_code.lower())
+        if cur and last_key != key:
+            strips.append(cur)
+            cur = []
+        cur.append(bench)
+        last_key = key
+    if cur:
+        strips.append(cur)
+    return strips
+
+
+def _reorder_bench_strips_tail_worst(
+    benches: List[Tuple[Optional[str], Optional[str]]],
+    *,
+    roll_to_course: Dict[str, str],
+    roll_to_meta: Dict[str, RollMeta],
+    rng: Optional[random.Random],
+) -> List[Tuple[Optional[str], Optional[str]]]:
+    """
+    Permute **only** whole strips from ``_partition_benches_into_seat_a_strips`` (no other
+    chunk types): strips with more worst-case benches tend to appear **later** in the
+    stream. Order within each strip is preserved. When ``rng`` is None, return unchanged.
+    """
+    if rng is None or len(benches) <= 1:
+        return benches
+    strips = _partition_benches_into_seat_a_strips(benches, roll_to_meta)
+    if len(strips) <= 1:
+        return benches
+
+    scored: List[Tuple[int, int, List[Tuple[Optional[str], Optional[str]]]]] = []
+    for strip in strips:
+        w = sum(
+            1
+            for bb in strip
+            if _is_worst_case_bench(bb, roll_to_course, roll_to_meta)
+        )
+        has_w = 1 if w > 0 else 0
+        scored.append((has_w, w, strip))
+
+    order = list(range(len(scored)))
+    order.sort(key=lambda i: (scored[i][0], scored[i][1]))
+    out_strips: List[List[Tuple[Optional[str], Optional[str]]]] = []
+    j = 0
+    while j < len(order):
+        k = j + 1
+        while (
+            k < len(order)
+            and scored[order[k]][0] == scored[order[j]][0]
+            and scored[order[k]][1] == scored[order[j]][1]
+        ):
+            k += 1
+        block = order[j:k]
+        rng.shuffle(block)
+        for ii in block:
+            out_strips.append(scored[ii][2])
+        j = k
+    return [bb for strip in out_strips for bb in strip]
+
+
+def _prefer_newer_joining_year_seat_a(
+    bench: Tuple[Optional[str], Optional[str]],
+    roll_to_meta: Dict[str, RollMeta],
+) -> Tuple[Optional[str], Optional[str]]:
+    """
+    Put the **newer** joining year on seat A when both seats are the same branch so
+    phase bucketing and column reads follow ``24BCS*`` on the left before ``23BCS*``
+    mates (pairing sometimes emitted the older roll as A for queue reasons).
+    """
+    a, b = bench
+    if not a or not b or a not in roll_to_meta or b not in roll_to_meta:
+        return bench
+    ma, mb = roll_to_meta[a], roll_to_meta[b]
+    if (
+        mb.joining_year > ma.joining_year
+        and ma.branch_code.lower() == mb.branch_code.lower()
+    ):
+        return (b, a)
+    return bench
 
 
 def allocate_date_slot(
@@ -721,6 +1361,21 @@ def allocate_date_slot(
     rng: Optional[random.Random] = None,
     history: Optional[GenerationHistory] = None,
 ) -> DateSlotAllocation:
+    """
+    Build benches from ``pair_students_for_benches``, optionally **swap seat B** between
+    two benches to cut Excel-red pairs while leaving each seat A unchanged, then reorder
+    for placement heuristics, pick a phase stream, and fill rooms in column-major order.
+
+    **Sequence:** only **strip** moves are allowed for tail-red concentration: after phase
+    ordering, we partition into maximal seat-A runs that change only when **cohort**
+    ``(joining_year, branch)`` changes—**no** extra cuts on serial gaps—then **permute
+    those whole strips** when ``rng`` is set. We do **not** reorder arbitrary chunks, split
+    inside a strip, or globally separate every worst-case bench from non-worst—order
+    **inside** each strip stays strict.
+
+    Use ``allocate_date_slot_best_of_k`` with a larger ``k`` to search pairing/rotation
+    outcomes; strip reorder is an additional tail-red concentration step.
+    """
     student_objs: List[StudentExam] = []
     roll_to_course: Dict[str, str] = {}
     roll_to_meta: Dict[str, RollMeta] = {}
@@ -745,6 +1400,14 @@ def allocate_date_slot(
         history=history,
     )
 
+    benches = [_prefer_newer_joining_year_seat_a(b, roll_to_meta) for b in benches]
+
+    benches = _minimize_worst_benches_by_cross_b_swaps(
+        list(benches),
+        roll_to_course=roll_to_course,
+        roll_to_meta=roll_to_meta,
+    )
+
     # Extra variation for single-course slots: swap seat sides within a bench.
     # This keeps strict roll sequence intact (no skipping), but changes the
     # physical seat identity across runs (left/right) to reduce copying risk.
@@ -758,22 +1421,8 @@ def allocate_date_slot(
         rng=rng,
     )
 
-    # Global bench rotation: random full rotation destroys history-aware ordering.
-    # When we already have exam history, skip rotation and rely on ordering + best-of-K.
-    if rng is not None and benches:
-        if _history_has_records(history):
-            pass
-        else:
-            # Preserve tail of worst-case benches in late rooms while varying early layout (Check 1).
-            fi = _first_worst_bench_index(benches, roll_to_course, roll_to_meta)
-            if fi > 1:
-                rotation = rng.randrange(fi)
-                if rotation:
-                    benches = benches[rotation:] + benches[:rotation]
-            elif fi == 0 and len(benches) > 1:
-                rotation = rng.randrange(len(benches))
-                if rotation:
-                    benches = benches[rotation:] + benches[:rotation]
+    # Strip-level reorder (when rng is set) permutes whole seat-A cohort strips; we still
+    # avoid arbitrary per-bench shuffles that would scramble order inside a strip.
 
     def room_sort_key(room_num: str) -> int:
         digits = "".join(ch for ch in str(room_num) if ch.isdigit())
@@ -781,17 +1430,40 @@ def allocate_date_slot(
 
     room_numbers = list(rooms.keys())
     if room_order:
-        # Use provided order, but keep only known rooms
+        # Use provided order, but keep only known rooms (no rotation; explicit override).
         ordered = [r for r in room_order if r in rooms]
     else:
-        ordered = sorted(room_numbers, key=room_sort_key)
+        R = sorted(room_numbers, key=room_sort_key)
+        # Cyclic campus order for physical fill: same sequence as numeric sort, but
+        # start at a random offset so early benches are not always C202-first.
+        if rng is not None and R:
+            k = rng.randrange(len(R))
+            ordered = R[k:] + R[:k]
+        else:
+            ordered = R
 
     rooms_in_order = [(rn, rooms[rn]) for rn in ordered]
+    benches = _pick_best_phase_order_stream(
+        list(benches),
+        roll_to_course=roll_to_course,
+        roll_to_meta=roll_to_meta,
+        rooms_in_order=rooms_in_order,
+        date=str(date),
+        slot=slot,
+        history=history,
+    )
+    benches = _reorder_bench_strips_tail_worst(
+        benches,
+        roll_to_course=roll_to_course,
+        roll_to_meta=roll_to_meta,
+        rng=rng,
+    )
     room_allocs, overflow_unseated = allocate_to_rooms(
         benches,
         rooms_in_order=rooms_in_order,
         roll_to_course=roll_to_course,
         roll_to_meta=roll_to_meta,
+        rng=rng,
     )
 
     # Unpaired from pairing stage + overflow from capacity stage

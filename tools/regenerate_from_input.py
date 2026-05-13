@@ -60,9 +60,18 @@ def main() -> None:
     unseated_rows: list[str] = ["date,slot,roll_number"]
 
     generated_files: list[str] = []
+    physical_order_rows: list[str] = [
+        "date,slot,physical_start_room,physical_end_room,xlsx_filename\n",
+    ]
 
-    generation_rng = random.Random(secrets.randbits(64))
+
+    regen_seed = secrets.randbits(64)
+    generation_rng = random.Random(regen_seed)
     history = GenerationHistory()
+
+    print(f"regenerate RNG seed: {regen_seed}")
+    print(f"{'date':<12} {'slot':<4} {'worst_reds':>10} {'same_course':>11}")
+    print("-" * 42)
 
     for date in sorted(roster_by_date_slot.keys()):
         for slot in ["FN", "AN"]:
@@ -76,15 +85,19 @@ def main() -> None:
             unique_courses = {course for _, course in roster}
             allow_relaxed = len(unique_courses) <= 1
 
-            allocation, _score = allocate_date_slot_best_of_k(
+            allocation, score = allocate_date_slot_best_of_k(
                 date=date,
                 slot=slot,  # type: ignore[arg-type]
                 students=roster,
                 rooms=rooms,
                 allow_same_course_everywhere=allow_relaxed,
                 history=history,
-                k=40,
+                k=64,
                 rng=generation_rng,
+            )
+            safe_date = date.replace("/", "-").replace("\\", "-").replace(":", "-")
+            print(
+                f"{safe_date:<12} {slot:<4} {score.worst_case_pairs:>10} {score.same_course_pairs:>11}"
             )
             history.record(extract_seat_assignments(allocation))
 
@@ -98,10 +111,21 @@ def main() -> None:
             final_path = safe_write_bytes(out_dir / filename, xlsx_bytes.read())
             generated_files.append(final_path.name)
 
+            if allocation.rooms:
+                phys_start = allocation.rooms[0].room_number
+                phys_end = allocation.rooms[-1].room_number
+            else:
+                phys_start = ""
+                phys_end = ""
+            physical_order_rows.append(
+                f"{safe_date},{slot},{phys_start},{phys_end},{final_path.name}\n"
+            )
+
             for roll in allocation.unseated:
                 unseated_rows.append(f"{safe_date},{slot},{roll}")
 
     safe_write_text(out_dir / "unseated.csv", "\n".join(unseated_rows) + "\n")
+    safe_write_text(out_dir / "physical_room_order.csv", "".join(physical_order_rows))
 
     print(f"generated {len(generated_files)} excel files")
     for name in sorted(generated_files):
