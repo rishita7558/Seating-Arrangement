@@ -8,7 +8,7 @@ from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
 from openpyxl.utils import get_column_letter
 from openpyxl.worksheet.worksheet import Worksheet
 
-from allocator import RoomAllocation, RollMeta, parse_roll_meta
+from allocator import RoomAllocation, RollMeta, _room_fill_positions, parse_roll_meta
 
 
 class ExcelRenderError(Exception):
@@ -38,6 +38,7 @@ _FONT_SAME_COURSE = Font(bold=True, color="B71C1C")
 # Worst-case: same course + same joining year + same branch.
 _FILL_WORST_CASE = PatternFill("solid", fgColor="E57373")  # darker red
 _FONT_WORST_CASE = Font(bold=True, color="7F0000")
+_FILL_UNUSED = PatternFill("solid", fgColor="BDBDBD")
 
 
 def _classify_bench_highlight(
@@ -68,19 +69,39 @@ def _roll_branch(roll: Optional[str]) -> Optional[str]:
         return None
 
 
+def _display_serial_ok(
+    roll: Optional[str],
+    prev_roll: Optional[str],
+) -> bool:
+    """True if roll's serial is >= previous roll in the same cohort on this column side."""
+    if not roll or not prev_roll:
+        return True
+    try:
+        cur = parse_roll_meta(roll)
+        prev = parse_roll_meta(prev_roll)
+    except Exception:
+        return True
+    if (cur.joining_year, cur.branch_code.lower()) != (
+        prev.joining_year,
+        prev.branch_code.lower(),
+    ):
+        return True
+    return cur.serial >= prev.serial
+
+
 def _choose_display_order(
     *,
     prev_left_branch: Optional[str],
     prev_right_branch: Optional[str],
+    prev_left_roll: Optional[str],
+    prev_right_roll: Optional[str],
     a: Optional[str],
     b: Optional[str],
 ) -> tuple[Optional[str], Optional[str], Optional[str], Optional[str]]:
     """
     Choose whether to swap (a,b) for display to keep branch flow continuous
-    within a *single COLx* down the rows.
-
-    This is dynamic: it uses the previous displayed branches for the left/right
-    seat cells in this column to minimize changes.
+    within a *single COLx* down the rows, without breaking per-cohort serial
+    order on either displayed column vs the previous row.
     """
     if not a or not b:
         left = a
@@ -90,16 +111,12 @@ def _choose_display_order(
     a_branch = _roll_branch(a)
     b_branch = _roll_branch(b)
 
-    # Score an ordering: higher is better.
-    # - Prefer keeping the same branch as previous row in the same seat column.
-    # - If both options tie, keep the original order (stable).
     def score(left_branch: Optional[str], right_branch: Optional[str]) -> int:
         s = 0
         if prev_left_branch is not None and left_branch == prev_left_branch:
             s += 2
         if prev_right_branch is not None and right_branch == prev_right_branch:
             s += 2
-        # weak preference: keep same-branch pairs aligned (helps avoid oscillation)
         if left_branch is not None and left_branch == right_branch:
             s += 1
         return s
@@ -107,7 +124,8 @@ def _choose_display_order(
     score_keep = score(a_branch, b_branch)
     score_swap = score(b_branch, a_branch)
 
-    if score_swap > score_keep:
+    swap_ok = _display_serial_ok(b, prev_left_roll) and _display_serial_ok(a, prev_right_roll)
+    if score_swap > score_keep and swap_ok:
         return b, a, b_branch, a_branch
     return a, b, a_branch, b_branch
 
@@ -132,6 +150,17 @@ def _merge_box(ws: Worksheet, r1: int, c1: int, r2: int, c2: int, value: str, bo
     for r in range(r1, r2 + 1):
         for c in range(c1, c2 + 1):
             ws.cell(row=r, column=c).border = _BORDER_THIN
+
+
+def _used_rows_per_column(room: RoomAllocation) -> List[int]:
+    """Rows per column that receive students in column-major fill (rest are unused capacity)."""
+    rows, cols = room.rows, room.cols
+    bench_limit = (min(room.capacity, rows * cols * 2) + 1) // 2
+    positions = _room_fill_positions(rows, cols, bench_limit)
+    used = [0] * cols
+    for r, c in positions:
+        used[c] = max(used[c], r + 1)
+    return used
 
 
 def _border_range(ws: Worksheet, r1: int, c1: int, r2: int, c2: int, fill_grey: bool = False) -> None:
@@ -188,17 +217,30 @@ def _render_board_facing(ws: Worksheet, room: RoomAllocation, ctx: SheetContext)
     # Grid values: each bench has two adjacent seats
     worst_case_found = False
     same_course_bench_found = False
+    used_rows = _used_rows_per_column(room)
     for c in range(cols):
         prev_left_branch: Optional[str] = None
         prev_right_branch: Optional[str] = None
+        prev_left_roll: Optional[str] = None
+        prev_right_roll: Optional[str] = None
         for r in range(rows):
+            if r >= used_rows[c]:
+                for col_off in (0, 1):
+                    cell = ws.cell(row=data_top + r, column=grid_left + c * 2 + col_off, value="")
+                    cell.alignment = _CENTER
+                    cell.fill = _FILL_UNUSED
+                continue
             seat_a, seat_b = room.grid[r][c]
             disp_a, disp_b, prev_left_branch, prev_right_branch = _choose_display_order(
                 prev_left_branch=prev_left_branch,
                 prev_right_branch=prev_right_branch,
+                prev_left_roll=prev_left_roll,
+                prev_right_roll=prev_right_roll,
                 a=seat_a,
                 b=seat_b,
             )
+            prev_left_roll = disp_a
+            prev_right_roll = disp_b
             cell_a = ws.cell(row=data_top + r, column=grid_left + c * 2, value=disp_a or "")
             cell_b = ws.cell(row=data_top + r, column=grid_left + c * 2 + 1, value=disp_b or "")
             cell_a.alignment = _CENTER
@@ -296,17 +338,30 @@ def _render_window_facing(ws: Worksheet, room: RoomAllocation, ctx: SheetContext
 
     worst_case_found = False
     same_course_bench_found = False
+    used_rows = _used_rows_per_column(room)
     for c in range(cols):
         prev_left_branch: Optional[str] = None
         prev_right_branch: Optional[str] = None
+        prev_left_roll: Optional[str] = None
+        prev_right_roll: Optional[str] = None
         for r in range(rows):
+            if r >= used_rows[c]:
+                for col_off in (0, 1):
+                    cell = ws.cell(row=data_top + r, column=grid_left + c * 2 + col_off, value="")
+                    cell.alignment = _CENTER
+                    cell.fill = _FILL_UNUSED
+                continue
             seat_a, seat_b = room.grid[r][c]
             disp_a, disp_b, prev_left_branch, prev_right_branch = _choose_display_order(
                 prev_left_branch=prev_left_branch,
                 prev_right_branch=prev_right_branch,
+                prev_left_roll=prev_left_roll,
+                prev_right_roll=prev_right_roll,
                 a=seat_a,
                 b=seat_b,
             )
+            prev_left_roll = disp_a
+            prev_right_roll = disp_b
             cell_a = ws.cell(row=data_top + r, column=grid_left + c * 2, value=disp_a or "")
             cell_b = ws.cell(row=data_top + r, column=grid_left + c * 2 + 1, value=disp_b or "")
             cell_a.alignment = _CENTER

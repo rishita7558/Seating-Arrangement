@@ -155,5 +155,36 @@ class TestColumnPhasePlacement(unittest.TestCase):
             self.assertIsNone(grid[r][last_c][0], msg=f"expected empty bottom last col r={r}")
 
 
+    def test_no_internal_empty_benches_when_benches_remain(self) -> None:
+        """No empty bench row between two filled rows in column-major walk order."""
+        rolls = [
+            "24BCS001",
+            "24BCS002",
+            "24BDS001",
+            "24BDS002",
+            "24BEC001",
+            "24BEC002",
+            "23BCS001",
+            "23BCS002",
+        ]
+        roll_to_meta = {r: parse_roll_meta(r) for r in rolls}
+        roll_to_course = {r: "CS" for r in rolls}
+        benches = [(rolls[i], rolls[i + 1] if i + 1 < len(rolls) else None) for i in range(0, len(rolls), 2)]
+        rooms_in_order = [("R1", {"rows": 4, "cols": 2, "capacity": 16})]
+
+        from allocator import DateSlotAllocation, _count_internal_empty_benches
+
+        allocs, rem = allocate_to_rooms(
+            benches,
+            rooms_in_order=rooms_in_order,
+            roll_to_course=roll_to_course,
+            roll_to_meta=roll_to_meta,
+            rng=None,
+        )
+        self.assertEqual(rem, [])
+        alloc = DateSlotAllocation(date="d", slot="FN", rooms=allocs, unseated=[])
+        self.assertEqual(_count_internal_empty_benches(alloc), 0)
+
+
 if __name__ == "__main__":
     unittest.main()

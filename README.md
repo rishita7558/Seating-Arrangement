@@ -85,6 +85,26 @@ uvicorn main:app --reload
 - Supports 48- and 56-seat room layouts.
 
 
+## Version 2 (V2)
+
+A separate, operationally focused allocator lives in `v2/` with its own API and output folder. V1 (`allocator.py`, `backend/`, `output/`) is unchanged.
+
+```bash
+# Regenerate all slots from Input/ → output_v2/
+python tools/regenerate_v2.py
+
+# API (port 8001)
+pip install -r backend/requirements.txt
+uvicorn backend_v2.main:app --port 8001
+```
+
+V2 writes Excel files to `output_v2/` with a **Summary** sheet (conflict benches, half benches, utilization) and red highlighting for same-course benches.
+
+**Allocation mode** (query param `?mode=balanced|strict` on `POST /generate`, or `--mode` on the CLI):
+
+- `balanced` (default): allows controlled same-course benches in the tail to reduce half-empty benches and improve room packing.
+- `strict`: minimizes conflicts aggressively (may leave more single-seat benches when courses cannot cross-pair).
+
 ## Future improvements
 
 - Integration with timetable systems

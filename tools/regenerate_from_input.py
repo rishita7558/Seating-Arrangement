@@ -65,7 +65,8 @@ def main() -> None:
     ]
 
     allocation_checks_csv: list[str] = [
-        "date,slot,worst_case,repeat_seat,repeat_mate,repeat_room,same_course\n",
+        "date,slot,worst_case,internal_gaps,serial_inv,repeat_seat,repeat_mate,"
+        "repeat_room,same_course\n",
     ]
 
     regen_seed = secrets.randbits(64)
@@ -74,10 +75,10 @@ def main() -> None:
 
     print(f"regenerate RNG seed: {regen_seed}")
     print(
-        f"{'date':<12} {'slot':<4} {'worst_case':>10} {'repeat_seat':>11} "
-        f"{'repeat_mate':>11} {'repeat_room':>11} {'same_course':>11}"
+        f"{'date':<12} {'slot':<4} {'worst':>6} {'gaps':>5} {'inv':>5} "
+        f"{'r_seat':>7} {'r_mate':>7} {'r_room':>7} {'same_cr':>8}"
     )
-    print("-" * 78)
+    print("-" * 72)
 
     for date in sorted(roster_by_date_slot.keys()):
         for slot in ["FN", "AN"]:
@@ -91,6 +92,9 @@ def main() -> None:
             unique_courses = {course for _, course in roster}
             allow_relaxed = len(unique_courses) <= 1
 
+            safe_date = date.replace("/", "-").replace("\\", "-").replace(":", "-")
+            print(f"allocating {safe_date} {slot} ({len(roster)} students)...", flush=True)
+
             allocation, score = allocate_date_slot_best_of_k(
                 date=date,
                 slot=slot,  # type: ignore[arg-type]
@@ -98,17 +102,20 @@ def main() -> None:
                 rooms=rooms,
                 allow_same_course_everywhere=allow_relaxed,
                 history=history,
-                k=64,
+                k=40,
                 rng=generation_rng,
             )
-            safe_date = date.replace("/", "-").replace("\\", "-").replace(":", "-")
             print(
-                f"{safe_date:<12} {slot:<4} {score.worst_case_pairs:>10} {score.repeat_seat:>11} "
-                f"{score.repeat_mate:>11} {score.repeat_room:>11} {score.same_course_pairs:>11}"
+                f"{safe_date:<12} {slot:<4} {score.worst_case_pairs:>6} "
+                f"{score.internal_empty_benches:>5} {score.side_serial_inversions:>5} "
+                f"{score.repeat_seat:>7} {score.repeat_mate:>7} {score.repeat_room:>7} "
+                f"{score.same_course_pairs:>8}"
             )
             allocation_checks_csv.append(
-                f"{safe_date},{slot},{score.worst_case_pairs},{score.repeat_seat},"
-                f"{score.repeat_mate},{score.repeat_room},{score.same_course_pairs}\n"
+                f"{safe_date},{slot},{score.worst_case_pairs},"
+                f"{score.internal_empty_benches},{score.side_serial_inversions},"
+                f"{score.repeat_seat},{score.repeat_mate},{score.repeat_room},"
+                f"{score.same_course_pairs}\n"
             )
             history.record(extract_seat_assignments(allocation))
 
@@ -138,7 +145,7 @@ def main() -> None:
     safe_write_text(out_dir / "physical_room_order.csv", "".join(physical_order_rows))
     safe_write_text(out_dir / "allocation_checks_report.csv", "".join(allocation_checks_csv))
 
-    print("-" * 78)
+    print("-" * 72)
     print(f"wrote {out_dir / 'allocation_checks_report.csv'}")
     print(f"generated {len(generated_files)} excel files")
     for name in sorted(generated_files):
