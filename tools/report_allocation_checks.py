@@ -29,7 +29,10 @@ from ingestion import (
     validate_rooms,
 )
 
-CSV_HEADER = "date,slot,worst_case,repeat_seat,repeat_mate,repeat_room,same_course\n"
+CSV_HEADER = (
+    "date,slot,worst_case,internal_gaps,serial_inversions,"
+    "repeat_seat,repeat_mate,repeat_room,same_course\n"
+)
 
 
 def main() -> None:
@@ -51,10 +54,10 @@ def main() -> None:
     lines = [CSV_HEADER]
     print(f"RNG seed: {regen_seed}  (k={k}, shared GenerationHistory)\n")
     print(
-        f"{'date':<12} {'slot':<4} {'worst_case':>10} {'repeat_seat':>11} "
-        f"{'repeat_mate':>11} {'repeat_room':>11} {'same_course':>11}"
+        f"{'date':<12} {'slot':<4} {'worst_case':>10} {'int_gaps':>9} {'inv':>6} "
+        f"{'repeat_seat':>11} {'repeat_mate':>11} {'repeat_room':>11} {'same_course':>11}"
     )
-    print("-" * 78)
+    print("-" * 95)
 
     for date in sorted(roster_by_date_slot.keys()):
         for slot in ["FN", "AN"]:
@@ -80,17 +83,21 @@ def main() -> None:
 
             safe_date = date.replace("/", "-").replace("\\", "-").replace(":", "-")
             lines.append(
-                f"{safe_date},{slot},{score.worst_case_pairs},{score.repeat_seat},"
-                f"{score.repeat_mate},{score.repeat_room},{score.same_course_pairs}\n"
+                f"{safe_date},{slot},{score.worst_case_pairs},"
+                f"{score.internal_empty_benches},{score.side_serial_inversions},"
+                f"{score.repeat_seat},{score.repeat_mate},{score.repeat_room},"
+                f"{score.same_course_pairs}\n"
             )
             print(
-                f"{safe_date:<12} {slot:<4} {score.worst_case_pairs:>10} {score.repeat_seat:>11} "
-                f"{score.repeat_mate:>11} {score.repeat_room:>11} {score.same_course_pairs:>11}"
+                f"{safe_date:<12} {slot:<4} {score.worst_case_pairs:>10} "
+                f"{score.internal_empty_benches:>9} {score.side_serial_inversions:>6} "
+                f"{score.repeat_seat:>11} {score.repeat_mate:>11} "
+                f"{score.repeat_room:>11} {score.same_course_pairs:>11}"
             )
 
     out_path = out_dir / "allocation_checks_report.csv"
     out_path.write_text("".join(lines), encoding="utf-8")
-    print("-" * 78)
+    print("-" * 95)
     print(f"Wrote {out_path.relative_to(root)}")
 
 

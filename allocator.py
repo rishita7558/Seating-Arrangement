@@ -86,6 +86,18 @@ def _count_worst_benches(
     )
 
 
+def _bounded_bench_partners(
+    anchor: int,
+    candidates: Sequence[int],
+    *,
+    window: int,
+) -> List[int]:
+    """Up to ``window`` partner bench indices nearest ``anchor`` in stream order."""
+    if len(candidates) <= window:
+        return list(candidates)
+    return sorted(candidates, key=lambda j: abs(j - anchor))[:window]
+
+
 def _minimize_worst_benches_by_cross_b_swaps(
     benches: List[Tuple[Optional[str], Optional[str]]],
     *,
@@ -96,25 +108,59 @@ def _minimize_worst_benches_by_cross_b_swaps(
     Greedy reduction of Excel-red benches by swapping seat **B** between two full benches.
     Seat **A** on each bench is unchanged (same anchor list / cohort leadership as pairing).
     Stops when no pairwise B-swap lowers worst-case count.
+
+    For large ``n``, only scans pairs touching at least one red bench: red×red and
+    red×non-red (bounded nearest neighbors) — most fixes need a non-red B donor.
     """
     out = list(benches)
     n = len(out)
     if n < 2:
         return out
-    while True:
+
+    def _is_worst_idx(i: int) -> bool:
+        return _is_worst_case_bench(out[i], roll_to_course, roll_to_meta)
+
+    def _is_full_idx(i: int) -> bool:
+        a, b = out[i]
+        return bool(a and b)
+
+    max_rounds = 32
+    _NON_RED_WINDOW = 40
+    for _ in range(max_rounds):
         best_delta = 0
         best: Optional[Tuple[int, int, Tuple[Optional[str], Optional[str]], Tuple[Optional[str], Optional[str]]]] = None
-        for i in range(n):
+
+        if n > 80:
+            red_indices = [i for i in range(n) if _is_worst_idx(i) and _is_full_idx(i)]
+            if not red_indices:
+                break
+            red_set = set(red_indices)
+            non_red_indices = [
+                j for j in range(n) if j not in red_set and _is_full_idx(j) and not _is_worst_idx(j)
+            ]
+            pair_starts = red_indices
+        else:
+            red_indices = []
+            non_red_indices = []
+            pair_starts = list(range(n))
+
+        for ii, i in enumerate(pair_starts):
             ai, bi = out[i]
             if not ai or not bi:
                 continue
-            for j in range(i + 1, n):
+            if n > 80:
+                js_red = red_indices[ii + 1 :]
+                js_nr = _bounded_bench_partners(i, non_red_indices, window=_NON_RED_WINDOW)
+                js = list(dict.fromkeys(js_red + js_nr))
+            else:
+                js = range(i + 1, n)
+            for j in js:
+                if j == i:
+                    continue
                 aj, bj = out[j]
                 if not aj or not bj:
                     continue
-                old_w = int(
-                    _is_worst_case_bench(out[i], roll_to_course, roll_to_meta)
-                ) + int(_is_worst_case_bench(out[j], roll_to_course, roll_to_meta))
+                old_w = int(_is_worst_idx(i)) + int(_is_worst_idx(j))
                 ni, nj = (ai, bj), (aj, bi)
                 new_w = int(_is_worst_case_bench(ni, roll_to_course, roll_to_meta)) + int(
                     _is_worst_case_bench(nj, roll_to_course, roll_to_meta)
@@ -290,26 +336,26 @@ def _reorder_benches_for_placement(
     rng: Optional[random.Random],
 ) -> List[Tuple[Optional[str], Optional[str]]]:
     """
-    One stable sort for the bench stream before phase-permutation and room fill.
-
-    - **Seat A (left in grid):** newer joining year first (``-year``), then branch
-      order ``ds → cs → da → ec``, then **A serial**.
-    - **Seat B:** mate year, branch, serial; half-benches and worst-case last.
-
-    ``rng`` is unused; kept for call-site compatibility.
+  Sort **within** each seat-A cohort strip by A-serial then B-serial; preserve strip order
+  from pairing so cross-cohort flow is not globally reshuffled.
     """
+    _ = roll_to_course
     _ = rng
     if len(benches) <= 1:
         return list(benches)
 
-    first_pos: Dict[Tuple[Optional[str], Optional[str]], int] = {}
-    for i, bench in enumerate(benches):
-        first_pos.setdefault(bench, i)
+    def _bench_serial_pair(bb: Tuple[Optional[str], Optional[str]]) -> Tuple[int, int]:
+        a, b = bb
+        big = 10**9
+        sa = roll_to_meta[a].serial if a and a in roll_to_meta else big
+        sb = roll_to_meta[b].serial if b and b in roll_to_meta else big
+        return (sa, sb)
 
-    return sorted(
-        benches,
-        key=lambda bb: _placement_stream_key(bb, roll_to_course, roll_to_meta, first_pos),
-    )
+    strips = _partition_benches_into_seat_a_strips(list(benches), roll_to_meta)
+    out: List[Tuple[Optional[str], Optional[str]]] = []
+    for strip in strips:
+        out.extend(sorted(strip, key=_bench_serial_pair))
+    return out
 
 
 def extract_seat_assignments(allocation: DateSlotAllocation) -> Dict[str, SeatAssignment]:
@@ -344,6 +390,101 @@ def extract_seat_assignments(allocation: DateSlotAllocation) -> Dict[str, SeatAs
     return out
 
 
+def _room_fill_positions(rows: int, cols: int, bench_limit: int) -> List[Tuple[int, int]]:
+    """Column-major bench positions from top-left (COL1 then COL2, …)."""
+    positions: List[Tuple[int, int]] = []
+    r0, c0 = 0, 0
+    for k in range(bench_limit):
+        c = (c0 + k // rows) % cols
+        r = (r0 + k % rows) % rows
+        positions.append((r, c))
+    return positions
+
+
+def _allocation_walk_metrics(
+    allocation: DateSlotAllocation,
+) -> Tuple[int, int]:
+    """
+    One pass per room (fill walk order): internal empty benches + side serial inversions.
+    Uses meta_grid when present to avoid rebuilding roll_to_meta.
+    """
+    internal_empty_benches = 0
+    side_serial_inversions = 0
+    last_serial: Dict[Tuple[str, int, str], int] = {}
+
+    for room in allocation.rooms:
+        rows, cols = room.rows, room.cols
+        bench_limit = (min(room.capacity, rows * cols * 2) + 1) // 2
+        positions = _room_fill_positions(rows, cols, bench_limit)
+        n = len(positions)
+        if n == 0:
+            continue
+
+        filled: List[bool] = []
+        for r, c in positions:
+            a, b = room.grid[r][c]
+            filled.append(a is not None or b is not None)
+
+        suffix_filled = [False] * n
+        suffix_filled[-1] = filled[-1]
+        for i in range(n - 2, -1, -1):
+            suffix_filled[i] = filled[i] or suffix_filled[i + 1]
+
+        seen_filled = False
+        for pos_i, (r, c) in enumerate(positions):
+            if not filled[pos_i] and seen_filled and suffix_filled[pos_i]:
+                internal_empty_benches += 1
+            if filled[pos_i]:
+                seen_filled = True
+
+            if room.meta_grid is not None:
+                ma, mb = room.meta_grid[r][c]
+                for side, m in (("A", ma), ("B", mb)):
+                    if m is None:
+                        continue
+                    cohort_key = (side, m.joining_year, m.branch_code.lower())
+                    prev = last_serial.get(cohort_key)
+                    if prev is not None and m.serial < prev:
+                        side_serial_inversions += 1
+                    last_serial[cohort_key] = m.serial
+
+    return internal_empty_benches, side_serial_inversions
+
+
+def _count_internal_empty_benches(allocation: DateSlotAllocation) -> int:
+    """Empty bench cells in fill walk order that have a later non-empty cell."""
+    return _allocation_walk_metrics(allocation)[0]
+
+
+def _count_side_serial_inversions(
+    allocation: DateSlotAllocation,
+    roll_to_meta: Dict[str, RollMeta],
+) -> int:
+    """Per (side, joining_year, branch), serial decreases along room fill walk."""
+    _ = roll_to_meta
+    return _allocation_walk_metrics(allocation)[1]
+
+
+def _count_bench_stream_side_serial_inversions(
+    benches: Sequence[Tuple[Optional[str], Optional[str]]],
+    roll_to_meta: Dict[str, RollMeta],
+) -> int:
+    """Serial inversions on seat A and seat B along the bench stream (pre-room-fill)."""
+    inversions = 0
+    last_serial: Dict[Tuple[str, int, str], int] = {}
+    for a, b in benches:
+        for side, roll in (("A", a), ("B", b)):
+            if not roll or roll not in roll_to_meta:
+                continue
+            m = roll_to_meta[roll]
+            cohort_key = (side, m.joining_year, m.branch_code.lower())
+            prev = last_serial.get(cohort_key)
+            if prev is not None and m.serial < prev:
+                inversions += 1
+            last_serial[cohort_key] = m.serial
+    return inversions
+
+
 @dataclass(frozen=True)
 class AllocationScore:
     total: int
@@ -354,6 +495,8 @@ class AllocationScore:
     repeat_seat: int
     repeat_mate: int
     red_not_last: int
+    internal_empty_benches: int = 0
+    side_serial_inversions: int = 0
 
 
 def _is_worst_case_adjacent_students(a: StudentExam, b: StudentExam) -> bool:
@@ -368,20 +511,19 @@ def _lexicographic_pick_key(s: AllocationScore) -> Tuple[int, ...]:
     Waterfall selection among K candidates (lower tuple is better):
 
     1) worst_case_pairs — cannot trade away for anything else
-    2) repeat_seat — exact same bench later (highest Check-2 priority)
-    3) repeat_mate — repeat bench buddy
-    4) red_not_last — keep reds on last allocated room when possible (may trade vs repeat_room)
-    5) repeat_room — same room again later
-    6) same_course_pairs, single_seat_benches — within-slot quality
-    7) total — weighted aggregate tie-breaker
-
-    Random choice only when two candidates match this entire tuple (diversity / Check 1).
-
-    Note: red_not_last can still be >0 for every candidate if capacity forces reds into
-    earlier rooms; then no layout achieves “zero leak” for that slot.
+    2) internal_empty_benches — no holes between occupied benches in fill walk
+    3) side_serial_inversions — per-side cohort serial must not decrease
+    4) repeat_seat — exact same bench later (highest Check-2 priority)
+    5) repeat_mate — repeat bench buddy
+    6) red_not_last — keep reds on last allocated room when possible
+    7) repeat_room — same room again later
+    8) same_course_pairs, single_seat_benches — within-slot quality
+    9) total — weighted aggregate tie-breaker
     """
     return (
         s.worst_case_pairs,
+        s.internal_empty_benches,
+        s.side_serial_inversions,
         s.repeat_seat,
         s.repeat_mate,
         s.red_not_last,
@@ -512,9 +654,13 @@ def score_allocation(
         else:
             red_not_last = len(red_rooms)
 
+    internal_empty_benches, side_serial_inversions = _allocation_walk_metrics(allocation)
+
     # Worst-case dominates; other terms only break ties among equal worst-case counts.
     total = (
         500_000 * worst_case_pairs
+        + 50_000 * internal_empty_benches
+        + 800 * side_serial_inversions
         + 220 * same_course_pairs
         + 2200 * repeat_seat
         + 900 * repeat_mate
@@ -531,6 +677,8 @@ def score_allocation(
         repeat_seat=repeat_seat,
         repeat_mate=repeat_mate,
         red_not_last=red_not_last,
+        internal_empty_benches=internal_empty_benches,
+        side_serial_inversions=side_serial_inversions,
     )
 
 def _is_overflow(student_count: int, rooms: Dict[str, dict]) -> bool:
@@ -784,16 +932,21 @@ def pair_students_for_benches(
             pool_tie = key_size(k)
             return (worst, rep_mate, same_course, cohort_pri, pool_tie)
 
+        def _tie_serial(k: tuple[int, str]) -> int:
+            q = group_queues.get(k)
+            if not q:
+                return 10**9
+            return q[0].meta.serial
+
         keys_sorted = sorted(keys, key=front_metrics)
-        if rng is not None and keys_sorted:
-            # Wider search among queue heads → more chances to avoid worst-case pairs.
+        if keys_sorted:
             top_n = min(8, len(keys_sorted))
             top = keys_sorted[:top_n]
             rest = keys_sorted[top_n:]
             top_sorted = sorted(top, key=front_metrics)
             best_pen = front_metrics(top_sorted[0])
             best = [k for k in top_sorted if front_metrics(k) == best_pen]
-            rng.shuffle(best)
+            best = sorted(best, key=_tie_serial)
             keys_sorted = best + [k for k in top_sorted if k not in set(best)] + rest
 
         for k in keys_sorted:
@@ -975,9 +1128,86 @@ def pair_students_for_benches(
                         allow_same_course=True,
                     )
 
+        if b is None and total_remaining() > 0:
+            b = take_from_keys(
+                non_empty_keys(),
+                anchor=a,
+                avoid_course=None,
+                allow_same_course=True,
+            )
+
         benches_out.append((a.roll, b.roll if b else None))
 
     return benches_out, []
+
+
+def _bench_worst_delta_on_b_swap(
+    out: List[Tuple[Optional[str], Optional[str]]],
+    i: int,
+    j: int,
+    *,
+    roll_to_course: Dict[str, str],
+    roll_to_meta: Dict[str, RollMeta],
+) -> int:
+    """Change in worst-case count if seat B is moved from bench j to half-bench i."""
+    ai, _bi = out[i]
+    aj, bj = out[j]
+    old_w = int(_is_worst_case_bench(out[i], roll_to_course, roll_to_meta)) + int(
+        _is_worst_case_bench(out[j], roll_to_course, roll_to_meta)
+    )
+    new_w = int(_is_worst_case_bench((ai, bj), roll_to_course, roll_to_meta)) + int(
+        _is_worst_case_bench((aj, None), roll_to_course, roll_to_meta)
+    )
+    return old_w - new_w
+
+
+def _reduce_half_benches_by_b_swap(
+    benches: List[Tuple[Optional[str], Optional[str]]],
+    *,
+    roll_to_course: Dict[str, str],
+    roll_to_meta: Dict[str, RollMeta],
+) -> List[Tuple[Optional[str], Optional[str]]]:
+    """Move seat B from a full bench onto a half-bench when it does not increase red count."""
+    out = list(benches)
+    n = len(out)
+    half_indices = [i for i in range(n) if out[i][0] and not out[i][1]]
+    if not half_indices:
+        return out
+    full_indices = [j for j in range(n) if out[j][0] and out[j][1]]
+
+    max_rounds = 16
+    partner_window = 40
+    for _ in range(max_rounds):
+        improved = False
+        for i in half_indices:
+            ai, bi = out[i]
+            if not ai or bi:
+                continue
+            partners = _bounded_bench_partners(i, full_indices, window=partner_window)
+            best_delta = 0
+            best_j: Optional[int] = None
+            for j in partners:
+                if j == i:
+                    continue
+                delta = _bench_worst_delta_on_b_swap(
+                    out, i, j, roll_to_course=roll_to_course, roll_to_meta=roll_to_meta
+                )
+                if delta > best_delta:
+                    best_delta = delta
+                    best_j = j
+            if best_j is not None:
+                aj, bj = out[best_j]
+                out[i] = (ai, bj)
+                out[best_j] = (aj, None)
+                improved = True
+                break
+        if not improved:
+            break
+        half_indices = [i for i in range(n) if out[i][0] and not out[i][1]]
+        full_indices = [j for j in range(n) if out[j][0] and out[j][1]]
+        if not half_indices:
+            break
+    return out
 
 
 def allocate_to_rooms(
@@ -1005,7 +1235,8 @@ def allocate_to_rooms(
     transition to a second phase on that side, so one column can show e.g. a long
     24BCS block on the left while the right column steps through two 23* cohorts
     without forcing an early column break. A **third** phase on the same side in
-    the same column still yields an empty cell and defers the bench.
+    the same column still **places** the bench (dense fill) so no empty row appears
+    between occupied benches; the column may then show three phase runs on that side.
 
     If capacity < rows*cols*seats_per_bench, only the first ``capacity`` seats in fill
     order are used; remaining seats stay empty.
@@ -1032,11 +1263,7 @@ def allocate_to_rooms(
         # Always COL1 → COL2 → … so roll sequence reads left-to-right across the room.
         r0, c0 = 0, 0
 
-        positions: List[Tuple[int, int]] = []
-        for k in range(bench_limit):
-            c = (c0 + k // rows) % cols
-            r = (r0 + k % rows) % rows
-            positions.append((r, c))
+        positions = _room_fill_positions(rows, cols, bench_limit)
 
         col_a_phase: Optional[Tuple[int, str]] = None
         col_a_transition_used = False
@@ -1044,7 +1271,12 @@ def allocate_to_rooms(
         col_b_transition_used = False
         placed_benches = 0
 
-        for pos_i, (r, c) in enumerate(positions):
+        pos_i = 0
+        while pos_i < len(positions):
+            if bench_idx >= len(benches):
+                break
+
+            r, c = positions[pos_i]
             row_in_col = pos_i % rows
             if row_in_col == 0:
                 col_a_phase = None
@@ -1052,47 +1284,46 @@ def allocate_to_rooms(
                 col_b_phase = None
                 col_b_transition_used = False
 
-            if bench_idx < len(benches):
-                a, b_val = benches[bench_idx]
-                pha = _bench_phase_id((a, None), roll_to_meta_d)
+            a, b_val = benches[bench_idx]
+            pha = _bench_phase_id((a, None), roll_to_meta_d)
 
-                next_a = col_a_phase
-                next_at = col_a_transition_used
-                if next_a is None:
-                    next_a = pha
-                elif pha == next_a:
-                    pass
-                elif not next_at:
-                    next_a = pha
-                    next_at = True
-                else:
-                    grid[r][c] = (None, None)
-                    continue
+            phb: Optional[Tuple[int, str]] = None
+            if b_val:
+                phb = _bench_phase_id((b_val, None), roll_to_meta_d)
 
-                next_b = col_b_phase
-                next_bt = col_b_transition_used
-                if b_val:
-                    phb = _bench_phase_id((b_val, None), roll_to_meta_d)
-                    if next_b is None:
-                        next_b = phb
-                    elif phb == next_b:
-                        pass
-                    elif not next_bt:
-                        next_b = phb
-                        next_bt = True
-                    else:
-                        grid[r][c] = (None, None)
-                        continue
-
-                col_a_phase, col_a_transition_used = next_a, next_at
-                col_b_phase, col_b_transition_used = next_b, next_bt
-                bench_idx += 1
-                placed_benches += 1
-                if (placed_benches * seats_per_bench) > fill_limit:
-                    b_val = None
-                grid[r][c] = (a, b_val)
+            next_a = col_a_phase
+            next_at = col_a_transition_used
+            if next_a is None:
+                next_a = pha
+            elif pha == next_a:
+                pass
+            elif not next_at:
+                next_a = pha
+                next_at = True
             else:
-                grid[r][c] = (None, None)
+                next_a = pha
+
+            next_b = col_b_phase
+            next_bt = col_b_transition_used
+            if b_val and phb is not None:
+                if next_b is None:
+                    next_b = phb
+                elif phb == next_b:
+                    pass
+                elif not next_bt:
+                    next_b = phb
+                    next_bt = True
+                else:
+                    next_b = phb
+
+            col_a_phase, col_a_transition_used = next_a, next_at
+            col_b_phase, col_b_transition_used = next_b, next_bt
+            bench_idx += 1
+            placed_benches += 1
+            if (placed_benches * seats_per_bench) > fill_limit:
+                b_val = None
+            grid[r][c] = (a, b_val)
+            pos_i += 1
 
         course_grid: Optional[List[List[Tuple[Optional[str], Optional[str]]]]] = None
         if roll_to_course is not None:
@@ -1225,10 +1456,49 @@ def _pick_best_phase_order_stream(
     if not perm_list:
         perm_list = list(permutations(phases_t))
     perm_list.sort(key=lambda p: (0 if p == size_first_perm else 1, p))
-    best_stream: List[Tuple[Optional[str], Optional[str]]] = list(benches)
-    best_key: Optional[Tuple[int, ...]] = None
+    _MAX_PHASE_PERM_TRIES = 24
+    if len(perm_list) > _MAX_PHASE_PERM_TRIES:
+        perm_list = perm_list[:_MAX_PHASE_PERM_TRIES]
+
+    def _fast_layout_key(alloc: DateSlotAllocation) -> Tuple[int, int, int]:
+        gaps, inv = _allocation_walk_metrics(alloc)
+        wc = 0
+        for room in alloc.rooms:
+            if room.meta_grid is None or room.course_grid is None:
+                continue
+            for r in range(room.rows):
+                for c in range(room.cols):
+                    ma, mb = room.meta_grid[r][c]
+                    ca, cb = room.course_grid[r][c]
+                    if (
+                        ca
+                        and cb
+                        and ca == cb
+                        and ma
+                        and mb
+                        and ma.joining_year == mb.joining_year
+                        and ma.branch_code == mb.branch_code
+                    ):
+                        wc += 1
+        return (wc, gaps, inv)
+
+    ranked: List[Tuple[Tuple[int, int, int], List[Tuple[Optional[str], Optional[str]]]]] = []
     for perm in perm_list:
         stream = _concat_benches_by_phase_perm(list(benches), perm, roll_to_course, roll_to_meta)
+        rooms, rem = allocate_to_rooms(
+            stream,
+            rooms_in_order=rooms_in_order,
+            roll_to_course=roll_to_course,
+            roll_to_meta=roll_to_meta,
+            rng=None,
+        )
+        alloc = DateSlotAllocation(date=str(date), slot=slot, rooms=rooms, unseated=sorted(rem))
+        ranked.append((_fast_layout_key(alloc), stream))
+
+    ranked.sort(key=lambda t: t[0])
+    best_stream: List[Tuple[Optional[str], Optional[str]]] = ranked[0][1]
+    best_key: Optional[Tuple[int, ...]] = None
+    for _fast_k, stream in ranked[:5]:
         rooms, rem = allocate_to_rooms(
             stream,
             rooms_in_order=rooms_in_order,
@@ -1242,6 +1512,12 @@ def _pick_best_phase_order_stream(
         if best_key is None or k < best_key:
             best_key = k
             best_stream = stream
+        if (
+            s.worst_case_pairs == 0
+            and s.internal_empty_benches == 0
+            and s.side_serial_inversions == 0
+        ):
+            break
     return best_stream
 
 
@@ -1289,15 +1565,17 @@ def _reorder_bench_strips_tail_worst(
     rng: Optional[random.Random],
 ) -> List[Tuple[Optional[str], Optional[str]]]:
     """
-    Permute **only** whole strips from ``_partition_benches_into_seat_a_strips`` (no other
-    chunk types): strips with more worst-case benches tend to appear **later** in the
-    stream. Order within each strip is preserved. When ``rng`` is None, return unchanged.
+    Permute **only** whole strips: worst-heavy strips tend **later**, deterministically.
+    Reject the reorder if it increases per-side serial inversions vs the input stream.
     """
-    if rng is None or len(benches) <= 1:
+    _ = rng
+    if len(benches) <= 1:
         return benches
     strips = _partition_benches_into_seat_a_strips(benches, roll_to_meta)
     if len(strips) <= 1:
         return benches
+
+    baseline_inv = _count_bench_stream_side_serial_inversions(benches, roll_to_meta)
 
     scored: List[Tuple[int, int, List[Tuple[Optional[str], Optional[str]]]]] = []
     for strip in strips:
@@ -1309,24 +1587,11 @@ def _reorder_bench_strips_tail_worst(
         has_w = 1 if w > 0 else 0
         scored.append((has_w, w, strip))
 
-    order = list(range(len(scored)))
-    order.sort(key=lambda i: (scored[i][0], scored[i][1]))
-    out_strips: List[List[Tuple[Optional[str], Optional[str]]]] = []
-    j = 0
-    while j < len(order):
-        k = j + 1
-        while (
-            k < len(order)
-            and scored[order[k]][0] == scored[order[j]][0]
-            and scored[order[k]][1] == scored[order[j]][1]
-        ):
-            k += 1
-        block = order[j:k]
-        rng.shuffle(block)
-        for ii in block:
-            out_strips.append(scored[ii][2])
-        j = k
-    return [bb for strip in out_strips for bb in strip]
+    order = sorted(range(len(scored)), key=lambda i: (scored[i][0], scored[i][1]))
+    candidate = [bb for i in order for bb in scored[i][2]]
+    if _count_bench_stream_side_serial_inversions(candidate, roll_to_meta) <= baseline_inv:
+        return candidate
+    return benches
 
 
 def _prefer_newer_joining_year_seat_a(
@@ -1407,12 +1672,11 @@ def allocate_date_slot(
         roll_to_course=roll_to_course,
         roll_to_meta=roll_to_meta,
     )
-
-    # Extra variation for single-course slots: swap seat sides within a bench.
-    # This keeps strict roll sequence intact (no skipping), but changes the
-    # physical seat identity across runs (left/right) to reduce copying risk.
-    if allow_same_course_everywhere and rng is not None:
-        benches = [(b, a) if (a and b and rng.randrange(2) == 1) else (a, b) for (a, b) in benches]
+    benches = _reduce_half_benches_by_b_swap(
+        benches,
+        roll_to_course=roll_to_course,
+        roll_to_meta=roll_to_meta,
+    )
 
     benches = _reorder_benches_for_placement(
         list(benches),
