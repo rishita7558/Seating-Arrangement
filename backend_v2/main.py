@@ -32,6 +32,7 @@ from ingestion import (
 from v2.config import AllocationMode
 from v2.allocate import allocate_slot_best_of_k
 from v2.excel_renderer import build_workbook
+from v2.history import GenerationHistory, extract_seat_assignments
 from v2.scoring import score_allocation
 from v2.summary import build_slot_summary
 
@@ -174,6 +175,7 @@ async def generate_seating_plans(
         slot_summaries: list[dict[str, Any]] = []
 
         generation_rng = random.Random(secrets.randbits(64))
+        history = GenerationHistory()
 
         for date in sorted(roster_by_date_slot.keys()):
             for slot in ["FN", "AN"]:
@@ -183,7 +185,7 @@ async def generate_seating_plans(
                 if not roster:
                     continue
 
-                allocation, score = allocate_slot_best_of_k(
+                allocation, _score = allocate_slot_best_of_k(
                     date=date,
                     slot=slot,  # type: ignore[arg-type]
                     students=roster,
@@ -192,11 +194,16 @@ async def generate_seating_plans(
                     rng=generation_rng,
                     mode=mode,
                 )
+                score = score_allocation(allocation, mode=mode, history=history)
                 summary = build_slot_summary(
                     allocation,
                     student_count=len(roster),
                     empty_seat_slots=score.empty_seat_slots,
+                    repeat_room=score.repeat_room,
+                    repeat_seat=score.repeat_seat,
+                    repeat_mate=score.repeat_mate,
                 )
+                history.record(extract_seat_assignments(allocation))
 
                 wb = build_workbook(
                     date=date,
@@ -227,6 +234,9 @@ async def generate_seating_plans(
                         "score": score.total,
                         "stream_fragmentation": score.stream_fragmentation,
                         "half_benches": score.half_benches,
+                        "repeat_room": score.repeat_room,
+                        "repeat_seat": score.repeat_seat,
+                        "repeat_mate": score.repeat_mate,
                         "mode": mode,
                     }
                 )

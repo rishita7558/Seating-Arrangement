@@ -1,7 +1,10 @@
 from __future__ import annotations
 
+from typing import Optional
+
 from v2.config import AllocationMode, weights_for_mode
 from v2.flow import count_stream_fragmentation
+from v2.history import GenerationHistory, count_repeats
 from v2.models import AllocationScore, SlotAllocation
 from v2.packing import count_half_benches_placed
 from v2.placement import count_internal_placement_holes, filled_seat_count, total_capacity
@@ -12,6 +15,7 @@ def score_allocation(
     allocation: SlotAllocation,
     *,
     mode: AllocationMode = "balanced",
+    history: Optional[GenerationHistory] = None,
 ) -> AllocationScore:
     """
     Lower is better. Prioritizes dense tail-only empties:
@@ -26,6 +30,9 @@ def score_allocation(
     fragmentation = count_stream_fragmentation(allocation)
     half_benches = count_half_benches_placed(allocation)
     internal_empty, internal_half = count_internal_placement_holes(allocation)
+    repeat_room = repeat_seat = repeat_mate = 0
+    if history is not None:
+        repeat_room, repeat_seat, repeat_mate = count_repeats(allocation, history)
 
     total = int(
         same_course * w.conflict_bench
@@ -45,4 +52,7 @@ def score_allocation(
         half_benches=half_benches,
         internal_empty_benches=internal_empty,
         internal_half_benches=internal_half,
+        repeat_room=repeat_room,
+        repeat_seat=repeat_seat,
+        repeat_mate=repeat_mate,
     )

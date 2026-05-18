@@ -100,6 +100,8 @@ uvicorn backend_v2.main:app --port 8001
 
 V2 writes Excel files to `output_v2/` with a **Summary** sheet (conflict benches, half benches, utilization) and red highlighting for same-course benches.
 
+Rooms are always filled in **numeric order** (C202 → C203 → C204 → …); earlier rooms are filled before later ones open.
+
 **Allocation mode** (query param `?mode=balanced|strict` on `POST /generate`, or `--mode` on the CLI):
 
 - `balanced` (default): allows controlled same-course benches in the tail to reduce half-empty benches and improve room packing.

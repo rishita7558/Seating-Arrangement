@@ -4,7 +4,7 @@ from collections import defaultdict
 from typing import Dict, List, Sequence
 
 from v2.models import Bench, SlotAllocation
-from v2.placement import room_sort_key
+from v2.placement import sequential_room_order
 
 
 def bench_pack_tier(bench: Bench) -> int:
@@ -83,15 +83,12 @@ def count_half_benches_placed(allocation: SlotAllocation) -> int:
 def select_rooms_for_packing(
     rooms: Dict[str, dict],
     student_count: int,
-    *,
-    room_order: Sequence[str] | None = None,
 ) -> List[str]:
-    """Use the fewest sequential rooms whose combined capacity fits all students."""
-    if room_order:
-        ordered = [r for r in room_order if r in rooms]
-    else:
-        ordered = sorted(rooms.keys(), key=room_sort_key)
-
+    """
+    First N rooms in fixed sequential order (C202, C203, …) whose total
+    capacity covers the roster. Never skips earlier rooms for optimization.
+    """
+    ordered = sequential_room_order(rooms)
     selected: List[str] = []
     cap = 0
     for room in ordered:

@@ -16,6 +16,9 @@ class SlotSummary:
     benches_used: int
     conflict_benches: int
     half_benches: int
+    repeat_room: int
+    repeat_seat: int
+    repeat_mate: int
     empty_seat_slots: int
     utilization_pct: float
     rooms_used: List[str]
@@ -47,6 +50,9 @@ def build_slot_summary(
     *,
     student_count: int,
     empty_seat_slots: int,
+    repeat_room: int = 0,
+    repeat_seat: int = 0,
+    repeat_mate: int = 0,
 ) -> SlotSummary:
     return SlotSummary(
         date=allocation.date,
@@ -55,6 +61,9 @@ def build_slot_summary(
         benches_used=count_benches_used(allocation),
         conflict_benches=count_conflict_benches_placed(allocation),
         half_benches=count_half_benches_placed(allocation),
+        repeat_room=repeat_room,
+        repeat_seat=repeat_seat,
+        repeat_mate=repeat_mate,
         empty_seat_slots=empty_seat_slots,
         utilization_pct=(
             100.0 * filled_seat_count(allocation.rooms) / total_capacity(allocation.rooms)

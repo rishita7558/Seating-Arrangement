@@ -9,7 +9,7 @@ from openpyxl.utils import get_column_letter
 from openpyxl.worksheet.worksheet import Worksheet
 
 from v2.models import RoomAllocation
-from v2.placement import room_fill_positions
+from v2.placement import room_fill_positions, room_sort_key
 from v2.summary import SlotSummary
 
 
@@ -257,6 +257,9 @@ def _render_summary_sheet(ws: Worksheet, summary: SlotSummary) -> None:
         "Benches used",
         "Conflict benches",
         "Half benches",
+        "Repeat room",
+        "Repeat seat",
+        "Repeat mate",
         "Empty seat slots",
         "Room utilization %",
         "Rooms used",
@@ -268,6 +271,9 @@ def _render_summary_sheet(ws: Worksheet, summary: SlotSummary) -> None:
         summary.benches_used,
         summary.conflict_benches,
         summary.half_benches,
+        summary.repeat_room,
+        summary.repeat_seat,
+        summary.repeat_mate,
         summary.empty_seat_slots,
         round(summary.utilization_pct, 2),
         ", ".join(summary.rooms_used),
@@ -297,9 +303,11 @@ def build_workbook(
         ws_sum = wb.create_sheet(title="Summary", index=0)
         _render_summary_sheet(ws_sum, summary)
 
-    for room in rooms:
-        if not _room_has_assigned_seat(room):
-            continue
+    room_list = sorted(
+        [r for r in rooms if _room_has_assigned_seat(r)],
+        key=lambda r: room_sort_key(r.room_number),
+    )
+    for room in room_list:
         ws = wb.create_sheet(title=room.room_number)
         render_room_sheet(ws, room, date=date, slot=slot)
 

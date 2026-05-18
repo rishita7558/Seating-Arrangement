@@ -55,3 +55,6 @@ class AllocationScore:
     half_benches: int = 0
     internal_empty_benches: int = 0
     internal_half_benches: int = 0
+    repeat_room: int = 0
+    repeat_seat: int = 0
+    repeat_mate: int = 0

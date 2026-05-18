@@ -20,6 +20,11 @@ def room_sort_key(room_num: str) -> int:
     return int(digits) if digits else 0
 
 
+def sequential_room_order(rooms: Dict[str, dict]) -> List[str]:
+    """Institutional fill order: C202 → C203 → C204 → … (numeric room number)."""
+    return sorted(rooms.keys(), key=room_sort_key)
+
+
 def _bench_seat_count(bench: Bench) -> int:
     return (1 if bench.seat_a else 0) + (1 if bench.seat_b else 0)
 
@@ -34,10 +39,11 @@ def allocate_benches_to_rooms(
     Sequential rooms, column-major fill. Never places a partial bench (no dropped seat B).
     Empty grid cells appear only after the last placed bench in the walk.
     """
-    if room_order:
-        ordered = [r for r in room_order if r in rooms]
-    else:
-        ordered = sorted(rooms.keys(), key=room_sort_key)
+    ordered = (
+        [r for r in room_order if r in rooms]
+        if room_order
+        else sequential_room_order(rooms)
+    )
 
     bench_idx = 0
     room_allocations: List[RoomAllocation] = []
