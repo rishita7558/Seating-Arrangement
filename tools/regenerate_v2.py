@@ -22,6 +22,8 @@ from ingestion import (
 from v2.allocate import allocate_slot_best_of_k
 from v2.config import AllocationMode
 from v2.excel_renderer import build_workbook
+from v2.history import GenerationHistory, extract_seat_assignments
+from v2.scoring import score_allocation
 from v2.summary import build_slot_summary
 
 
@@ -74,16 +76,18 @@ def main() -> None:
 
     unseated_rows: list[str] = ["date,slot,roll_number"]
     summary_csv: list[str] = [
-        "date,slot,mode,students,conflict_benches,half_benches,internal_empty,"
-        "internal_half,empty_seats,fragmentation,utilization_pct,rooms_used,score\n",
+        "date,slot,mode,students,conflict_benches,half_benches,repeat_room,"
+        "repeat_seat,repeat_mate,internal_empty,internal_half,empty_seats,"
+        "fragmentation,utilization_pct,rooms_used,score\n",
     ]
 
     regen_seed = secrets.randbits(64)
     generation_rng = random.Random(regen_seed)
+    history = GenerationHistory()
     print(f"V2 regenerate mode={mode} seed={regen_seed}")
     print(
         f"{'date':<12} {'slot':<4} {'stud':>5} {'conf':>5} {'half':>5} "
-        f"{'i_e':>4} {'i_h':>4} {'empty':>6} {'frag':>5} {'rooms':>6} {'util%':>7} {'score':>8}"
+        f"{'r_rm':>5} {'r_st':>5} {'r_mt':>5} {'empty':>6} {'rooms':>6} {'util%':>7}"
     )
     print("-" * 86)
 
@@ -98,7 +102,7 @@ def main() -> None:
             safe_date = date.replace("/", "-").replace("\\", "-").replace(":", "-")
             print(f"allocating {safe_date} {slot} ({len(roster)} students)...", flush=True)
 
-            allocation, score = allocate_slot_best_of_k(
+            allocation, _score = allocate_slot_best_of_k(
                 date=date,
                 slot=slot,  # type: ignore[arg-type]
                 students=roster,
@@ -107,22 +111,28 @@ def main() -> None:
                 rng=generation_rng,
                 mode=mode,
             )
+            score = score_allocation(allocation, mode=mode, history=history)
             summary = build_slot_summary(
                 allocation,
                 student_count=len(roster),
                 empty_seat_slots=score.empty_seat_slots,
+                repeat_room=score.repeat_room,
+                repeat_seat=score.repeat_seat,
+                repeat_mate=score.repeat_mate,
             )
+            history.record(extract_seat_assignments(allocation))
 
             print(
                 f"{safe_date:<12} {slot:<4} {summary.total_students:>5} "
                 f"{summary.conflict_benches:>5} {summary.half_benches:>5} "
-                f"{score.internal_empty_benches:>4} {score.internal_half_benches:>4} "
-                f"{summary.empty_seat_slots:>6} {score.stream_fragmentation:>5} "
-                f"{len(summary.rooms_used):>6} {summary.utilization_pct:>7.1f} {score.total:>8}"
+                f"{score.repeat_room:>5} {score.repeat_seat:>5} {score.repeat_mate:>5} "
+                f"{summary.empty_seat_slots:>6} "
+                f"{len(summary.rooms_used):>6} {summary.utilization_pct:>7.1f}"
             )
             summary_csv.append(
                 f"{safe_date},{slot},{mode},{summary.total_students},"
                 f"{summary.conflict_benches},{summary.half_benches},"
+                f"{score.repeat_room},{score.repeat_seat},{score.repeat_mate},"
                 f"{score.internal_empty_benches},{score.internal_half_benches},"
                 f"{summary.empty_seat_slots},{score.stream_fragmentation},"
                 f"{summary.utilization_pct:.2f},{len(summary.rooms_used)},"

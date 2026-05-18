@@ -8,7 +8,7 @@ from v2.defer import prepare_bench_stream_for_placement
 from v2.models import AllocationScore, SlotAllocation
 from v2.packing import select_rooms_for_packing
 from v2.pairing import pair_students_into_benches
-from v2.placement import allocate_benches_to_rooms, room_sort_key
+from v2.placement import allocate_benches_to_rooms
 from v2.scoring import score_allocation
 
 
@@ -23,7 +23,6 @@ def allocate_slot(
     slot: Literal["FN", "AN"],
     students: Sequence[Tuple[str, str]],
     rooms: Dict[str, dict],
-    room_order: Optional[Sequence[str]] = None,
     rng: Optional[random.Random] = None,
     mode: AllocationMode = "balanced",
 ) -> SlotAllocation:
@@ -37,24 +36,13 @@ def allocate_slot(
     )
     benches = prepare_bench_stream_for_placement(benches, compact_tail=True)
 
-    if room_order is None:
-        R = sorted(rooms.keys(), key=room_sort_key)
-        if rng is not None and R:
-            k = rng.randrange(len(R))
-            room_order = R[k:] + R[:k]
-        else:
-            room_order = R
-
-    packed_rooms = select_rooms_for_packing(
-        rooms,
-        student_count,
-        room_order=room_order,
-    )
+    # Always C202 → C203 → …; bench-stream rotation (rng) does not reorder rooms.
+    room_order = select_rooms_for_packing(rooms, student_count)
 
     room_allocs, unseated = allocate_benches_to_rooms(
         benches,
         rooms=rooms,
-        room_order=packed_rooms,
+        room_order=room_order,
     )
 
     return SlotAllocation(
