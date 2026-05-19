@@ -89,6 +89,7 @@ export default function App() {
   const [outputFiles, setOutputFiles] = useState([]);
   const [outputLoading, setOutputLoading] = useState(false);
   const [outputError, setOutputError] = useState("");
+  const [allocationMode, setAllocationMode] = useState("balanced");
 
   const isUploadReady = useMemo(
     () =>
@@ -171,14 +172,6 @@ export default function App() {
     }));
   };
 
-  const buildUploadFormData = () => {
-    const formData = new FormData();
-    formData.append("course_data", uploadedFiles.timetable.file);
-    formData.append("student_data", uploadedFiles.students.file);
-    formData.append("classroom_data", uploadedFiles.rooms.file);
-    return formData;
-  };
-
   const buildFormData = () => {
     const formData = new FormData();
     formData.append("timetable", uploadedFiles.timetable.file);
@@ -199,12 +192,12 @@ export default function App() {
     setGroupedData(null);
     setSteps(updateStepStatus(resetSteps(), 0, "active"));
     setLoading((prev) => ({ ...prev, upload: true }));
-    setStatusMessage("Saving files...");
+    setStatusMessage("Uploading and processing files...");
 
     try {
       const response = await fetch("/upload", {
         method: "POST",
-        body: buildUploadFormData(),
+        body: buildFormData(),
       });
 
       if (!response.ok) {
@@ -212,18 +205,9 @@ export default function App() {
         throw new Error(errorText || "Upload failed");
       }
 
-      await response.json();
-      setStatusMessage("Files saved successfully.");
-
-      const processResponse = await fetch("/process", { method: "POST" });
-      if (!processResponse.ok) {
-        const errorText = await processResponse.text();
-        throw new Error(errorText || "Processing failed");
-      }
-
-      const payload = await processResponse.json();
+      const payload = await response.json();
       setProcessedData(payload);
-      setStatusMessage("Files processed successfully.");
+      setStatusMessage("Files uploaded and processed successfully.");
       loadOutputFiles();
       setSteps((prevSteps) =>
         prevSteps.map((step, index) => ({
@@ -248,7 +232,7 @@ export default function App() {
     setError("");
     setLoading((prev) => ({ ...prev, group: true }));
     try {
-      const response = await fetch("/group", {
+      const response = await fetch("/process", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
@@ -282,7 +266,7 @@ export default function App() {
     setStatusMessage("");
     setLoading((prev) => ({ ...prev, generate: true }));
     try {
-      const response = await fetch("/generate", {
+      const response = await fetch(`/generate?mode=${allocationMode}`, {
         method: "POST",
         body: buildFormData(),
       });
@@ -347,6 +331,17 @@ export default function App() {
 
           <div className="grid gap-4 lg:grid-cols-[2fr_1fr]">
             <div className="flex flex-wrap items-center gap-3">
+              <label className="flex items-center gap-2 text-sm font-medium text-slate-700">
+                <span>Mode</span>
+                <select
+                  value={allocationMode}
+                  onChange={(event) => setAllocationMode(event.target.value)}
+                  className="rounded-full border border-slate-300 bg-white px-3 py-2 text-sm"
+                >
+                  <option value="balanced">Balanced</option>
+                  <option value="strict">Strict</option>
+                </select>
+              </label>
               <button
                 type="button"
                 onClick={handleSubmit}
@@ -384,7 +379,7 @@ export default function App() {
                     : "bg-emerald-600 text-white hover:bg-emerald-500")
                 }
               >
-                {loading.generate ? "Generating plans..." : "Generate Seating Plans (ZIP)"}
+                {loading.generate ? "Generating plans..." : "Generate Seating Plans"}
               </button>
             </div>
             <ProcessingSteps steps={steps} />
