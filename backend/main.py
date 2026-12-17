@@ -108,6 +108,7 @@ def _safe_write_text(path: Path, content: str, *, encoding: str = "utf-8") -> Pa
 
 
 def _ingest_response(timetable_path: str, students_path: str, rooms_path: str) -> dict[str, Any]:
+    # pyrefly: ignore[bad-unpacking]
     (
         courses_by_slot,
         students_by_course,
