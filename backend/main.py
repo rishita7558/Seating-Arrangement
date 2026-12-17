@@ -15,6 +15,7 @@ import pandas as pd
 from fastapi import Body, FastAPI, File, HTTPException, Query, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
+from fastapi.staticfiles import StaticFiles
 
 ROOT_DIR = Path(__file__).resolve().parents[1]
 if str(ROOT_DIR) not in sys.path:
@@ -40,6 +41,7 @@ from seating.summary import build_slot_summary
 
 INPUT_DIR = ROOT_DIR / "Input"
 OUTPUT_DIR = ROOT_DIR / "output"
+FRONTEND_DIST_DIR = ROOT_DIR / "frontend" / "dist"
 EXCEL_MIME = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
 
 app = FastAPI(title="Exam Seating Arrangement")
@@ -381,6 +383,10 @@ async def download_output_zip():
         media_type="application/zip",
         headers={"Content-Disposition": "attachment; filename=output_files.zip"},
     )
+
+
+if FRONTEND_DIST_DIR.is_dir():
+    app.mount("/", StaticFiles(directory=FRONTEND_DIST_DIR, html=True), name="frontend")
 
 
 if __name__ == "__main__":
